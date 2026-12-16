@@ -1,0 +1,41 @@
+<Project>
+  <PropertyGroup>
+    <NativeInstallManifest>$(ArtifactsPath)/native/ffmpeg-slim/$(Configuration)/install_manifest_Wpf.txt</NativeInstallManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <NativeSource Include="../../native/**/*.c;../../native/**/*.h;../../native/**/*.in" />
+    <NativeSource Include="../../native/**/*.cmake;../../native/**/CMakeLists.txt" />
+    <NativeSource Include="../../native/**/*.py;../../native/**/*.proto" />
+    <NativeSource Include="../../native/third-party/*.tar.xz;../../native/third-party/*.tar.gz" />
+    <NativeSource Include="../../toolchain/ffmpeg/bin/*.dll;../../toolchain/ffmpeg/lib/*.dll.a" />
+    <NativeSource Include="../../build.ps1" />
+    <NativeOutput Include="$(ArtifactsPath)/runtime/ffmpeg-slim/$(Configuration)/chikai.dll" />
+    <NativeOutput Include="$(NativeInstallManifest)" />
+
+    <UpToDateCheckInput Include="@(NativeSource)" />
+    <UpToDateCheckOutput Include="@(NativeOutput)" />
+  </ItemGroup>
+
+  <Target Name="BuildNativeRuntime"
+          Condition="'$(NativeRuntimePrepared)' != 'true' And '$(DesignTimeBuild)' != 'true' And '$(MSBuildProjectName)' == 'ChikaiSharp'"
+          Inputs="@(NativeSource)"
+          Outputs="@(NativeOutput)">
+    <Exec Command="pwsh -NoProfile -File &quot;$(MSBuildProjectDirectory)/../../build.ps1&quot; -Configuration &quot;$(Configuration)&quot; -NativeOnly" />
+  </Target>
+
+  <Target Name="CollectNativeRuntime"
+          BeforeTargets="PrepareForBuild;AssignTargetPaths"
+          DependsOnTargets="BuildNativeRuntime">
+    <ReadLinesFromFile File="$(NativeInstallManifest)">
+      <Output TaskParameter="Lines" ItemName="_InstalledNativeFile" />
+    </ReadLinesFromFile>
+    <ItemGroup>
+      <Content Include="@(_InstalledNativeFile)"
+               Link="%(Filename)%(Extension)"
+               CopyToOutputDirectory="PreserveNewest"
+               CopyToPublishDirectory="PreserveNewest"
+               ExcludeFromSingleFile="true" />
+    </ItemGroup>
+  </Target>
+</Project>

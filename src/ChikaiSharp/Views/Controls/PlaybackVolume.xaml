@@ -1,0 +1,11 @@
+<UserControl x:Class="ChikaiSharp.Views.Controls.PlaybackVolume"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Focusable="False">
+ <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+  <Label Content="播放音量" Target="{Binding ElementName=Level}" VerticalAlignment="Center"/>
+  <Slider x:Name="Level" Width="100" VerticalAlignment="Center" Minimum="0" Maximum="128"
+   SmallChange="1" LargeChange="8" TickFrequency="1" IsSnapToTickEnabled="True"
+   IsMoveToPointEnabled="True" AutomationProperties.Name="播放音量"/>
+  <TextBlock x:Name="Percentage" Width="44" TextAlignment="Center" VerticalAlignment="Center"/>
+ </StackPanel>
+</UserControl>
