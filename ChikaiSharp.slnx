@@ -1,3 +1,4 @@
 <Solution>
-  <Project Path="src/ChikaiSharp/ChikaiSharp.csproj" />
+  <Project Path="ChikaiSharp/ChikaiSharp.csproj" />
+  <Project Path="ChikaiSharp.Test/ChikaiSharp.Test.csproj" Id="70593209-c4f7-4883-9709-abbd8c5393e4" />
 </Solution>

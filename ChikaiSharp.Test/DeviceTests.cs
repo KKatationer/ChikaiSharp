@@ -1,0 +1,194 @@
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using ChikaiSharp.Services;
+using static ChikaiSharp.Services.WindowsAudio;
+
+namespace ChikaiSharp.Test;
+
+[TestClass]
+public sealed class DeviceTests
+{
+    [TestMethod]
+    public void OpusPlaybackConcealsLossAndBoundsLatency()
+    {
+        using var audio = new WindowsAudio("", 9600, false, 6, 30, (_, _) => 0, message => Assert.Fail(message));
+        using var sink = new AudioPlayback(audio, 2, Rate);
+        using var encoder = Encoder();
+        var packet = new byte[PacketSize];
+        var pcm = new short[2 * Frame];
+        var output = new byte[4 * Frame];
+        for (int i = 0; i < Frame; i++)
+            pcm[i * 2] = pcm[i * 2 + 1] = (short)(12000 * Math.Sin(i * Math.PI / 24));
+        for (int i = 0; i < 8; i++)
+        {
+            Assert.AreEqual(PacketSize, encoder.Encode(pcm, Frame, packet, PacketSize));
+            sink.Push(packet);
+        }
+        Assert.AreEqual(sink.CapacityBytes, sink.BufferedBytes);
+        Assert.AreEqual(8L * Frame, audio.DecodedFrames);
+        Assert.AreEqual(output.Length, sink.Read(output));
+        Assert.IsTrue(audio.NonSilentFrames > 0);
+        audio.Volume(0);
+        for (int i = 0; i < 5; i++)
+        {
+            sink.Read(output);
+            Assert.IsFalse(output.AsSpan().ContainsAnyExcept((byte)0));
+        }
+        Assert.AreEqual(6L * Frame, audio.SubmittedFrames);
+        Assert.AreEqual((long)Frame, audio.ConcealedFrames);
+        Assert.AreEqual(0L, audio.NetworkLost);
+        Assert.AreEqual(3L * Frame, audio.Discarded);
+        Assert.AreEqual(6 * Frame * 4, sink.CapacityBytes);
+        sink.Push([]);
+        Assert.AreEqual(4 * Frame, sink.BufferedBytes);
+        Assert.AreEqual(2L * Frame, audio.ConcealedFrames);
+        Assert.AreEqual((long)Frame, audio.NetworkLost);
+        for (int i = 0; i < 15; i++)
+            sink.Read(output);
+        Assert.AreEqual(10 * Frame * 4, sink.CapacityBytes);
+        for (int i = 0; i < 500; i++)
+        {
+            sink.Push(packet);
+            sink.Read(output);
+        }
+        Assert.AreEqual(9 * Frame * 4, sink.CapacityBytes);
+    }
+
+    [TestMethod]
+    public void SpeechSuppressesEchoAndNoise()
+    {
+        static double Power(short[] samples) => samples.Sum(x => (double)x * x);
+        var random = new Random(42);
+        var pcm = new short[2 * Frame];
+        var filter = new SpeechProcessor(0, 30);
+        for (int i = 0; i < Frame; i++)
+            pcm[2 * i] = pcm[2 * i + 1] = (short)random.Next(-12000, 12001);
+        filter.Reference(pcm, 2, Rate);
+        for (int i = 0; i < pcm.Length; i++)
+            pcm[i] /= 2;
+        double before = Power(pcm);
+        filter.Process(pcm, Rate + 1234);
+        Assert.IsTrue(Power(pcm) < before * .01);
+        filter = new SpeechProcessor(12, 0);
+        for (int i = 0; i < 10; i++)
+        {
+            for (int j = 0; j < Frame; j++)
+                pcm[2 * j] = pcm[2 * j + 1] = (short)random.Next(-160, 161);
+            before = Power(pcm);
+            filter.Process(pcm, i * Frame);
+        }
+        Assert.IsTrue(Power(pcm) < before * .1);
+    }
+
+    [TestMethod]
+    public void CaptureJoinsPartialFramesWithoutOpeningMicrophone()
+    {
+        using var sent = new ManualResetEventSlim();
+        int encoded = 0;
+        string? failure = null;
+        using var audio = new WindowsAudio("", 9600, true, 6, 30, (data, length) =>
+        {
+            if (length != PacketSize || data.Length != PacketSize)
+                failure = "Capture CBR";
+            if (Interlocked.Increment(ref encoded) == 2)
+                sent.Set();
+            return 0;
+        }, reason =>
+        {
+            failure = reason;
+            sent.Set();
+        });
+        using (var worker = new MicrophoneCapture(audio, new SpeechProcessor(6, 30)))
+        {
+            var samples = new byte[Frame * 4];
+            worker.Receive(samples.AsSpan(0, samples.Length / 2), default, 0, 0);
+            worker.Receive(samples, default, 0, 0);
+            worker.Receive(samples.AsSpan(samples.Length / 2), default, 0, 0);
+            Assert.IsTrue(sent.Wait(TimeSpan.FromSeconds(3)));
+        }
+        Assert.IsNull(failure);
+        Assert.AreEqual(2, encoded);
+    }
+
+    [TestMethod]
+    public void ControllerReportsMapMotionTouchAndEffects()
+    {
+        using var pad = new WindowsPad(true, message => Assert.Fail(message));
+        var xbox = WindowsPad.MapXbox(new WindowsPad.Xbox { Buttons = 0xf7ff, LY = short.MinValue, Left = 219, });
+        Assert.IsTrue(xbox.Buttons == 0xbfff && xbox.LeftY == short.MaxValue && xbox.L2 == 219);
+        var usb = new byte[64];
+        usb[0] = 1;
+        usb[2] = 255;
+        usb[5] = 210;
+        usb[8] = 0xf1;
+        usb[9] = 0xff;
+        usb[10] = 7;
+        usb[25] = 32;
+        usb[34] = 0x7f;
+        usb[35] = 0x77;
+        usb[36] = 0x43;
+        usb[37] = 128;
+        pad.Decode(usb);
+        var state = pad.Merge(false, 1, out bool toggle);
+        Assert.IsTrue(toggle && state.Buttons == 0xff6f && state.L2 == 210);
+        Assert.IsTrue(state.LeftX == short.MinValue && state.LeftY == short.MaxValue);
+        Assert.IsTrue(state.First is { X: 1919, Y: 1079, Id: 0 } && state.Second.Id == -1);
+        Assert.IsTrue(state.Ay == 1 && state.W > 0.999f);
+        pad.Pointer(0, true, -1, 2);
+        Assert.IsTrue(pad.Merge(false, 1, out toggle).First is { X: 0, Y: 1079, Id: 1 } && !toggle);
+        Assert.AreEqual(0u, pad.Merge(true, 0, out _).Buttons);
+        Assert.AreEqual((sbyte)-1, pad.Merge(false, 3, out _).First.Id);
+        var bt = new byte[78];
+        bt[0] = 0x31;
+        usb.AsSpan(1).CopyTo(bt.AsSpan(2));
+        bt[9] = 0x28;
+        bt[10] = bt[11] = 0;
+        BinaryPrimitives.WriteUInt32LittleEndian(bt.AsSpan(74), WindowsPad.Crc(0xa1, bt.AsSpan(0, 74)));
+        pad.Decode(bt);
+        bt[9] = 0;
+        pad.Decode(bt);
+        Assert.AreEqual(1u, pad.Merge(false, 1, out _).Buttons);
+        Assert.AreEqual(0xcbf43926u, WindowsPad.Crc(49, "23456789"u8));
+        pad.Event(4, [7, 9]);
+        pad.Event(5, Enumerable.Range(1, 22).Select(i => (byte)i).ToArray());
+        pad.Event(6, [5, 6, 7]);
+        pad.Event(7, [3]);
+        pad.Event(8, [2]);
+        pad.Event(9, [1]);
+        pad.Output(bt, true, 17, false, false);
+        Assert.IsTrue(bt[1] == 16 && bt[2] == 16 && bt[5] == 9 && bt[6] == 7 && bt[39] == 0x92);
+        Assert.IsTrue(bt[13] == 2 && bt[23] == 22 && bt[24] == 1 && bt[34] == 12 && bt[46] == 10 && bt[49] == 7);
+        pad.Event(7, [0]);
+        pad.Muted(false);
+        pad.Output(usb, false, 0, false, true);
+        Assert.IsTrue(usb[0] == 2 && usb[9] == 0 && usb[11] == 5 && usb[22] == 5);
+        var pcm = new byte[120];
+        var samples = MemoryMarshal.Cast<byte, short>(pcm.AsSpan());
+        samples.Fill(short.MinValue);
+        pad.Expand(samples);
+        var frames = MemoryMarshal.Cast<byte, short>(pad.HapticBuffer);
+        Assert.IsTrue(frames[^4] == 0 && frames[^3] == 0 && frames[^2] == short.MinValue && frames[^1] == short.MinValue);
+        for (int i = 0; i < 3; i++)
+            pad.Haptics(pcm);
+        pad.FlushFallback(Environment.TickCount64 + 100);
+        pad.Output(bt, true, 18, false, false);
+        Assert.IsTrue(bt[5] == 255 && bt[6] == 255);
+        pad.FlushFallback(Environment.TickCount64 + 200);
+        pad.Output(bt, true, 19, false, false);
+        Assert.IsTrue(bt[5] == 0 && bt[6] == 0);
+        int slot = -1;
+        pad.Disconnect(ref slot);
+        var released = pad.Merge(false, 1, out toggle);
+        Assert.IsTrue(!toggle && released.Buttons == 0 && released.First.Id == -1 && released.Second.Id == -1);
+        Array.Clear(usb);
+        usb[0] = 1;
+        pad.Decode(usb);
+        usb[8] = 0x28;
+        usb[33] = usb[37] = 128;
+        BinaryPrimitives.WriteInt16LittleEndian(usb.AsSpan(16), 1440);
+        BinaryPrimitives.WriteUInt32LittleEndian(usb.AsSpan(28), 30000);
+        pad.Decode(usb);
+        var resumed = pad.Merge(false, 1, out _);
+        Assert.IsTrue(resumed.Buttons == 1 && resumed.Gx > 1.5f && MathF.Abs(resumed.X) > 0.001f);
+    }
+}
