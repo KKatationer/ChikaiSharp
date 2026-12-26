@@ -111,6 +111,36 @@ public sealed class DeviceTests
     }
 
     [TestMethod]
+    public void DualSenseHapticsRouteLeftAndRightToRearChannels()
+    {
+        var format = WindowsPad.HapticFormat;
+        Assert.AreEqual(0x33, format.ChannelMask);
+        Assert.AreEqual(48000, format.SampleRate);
+        Assert.AreEqual(16, format.BitsPerSample);
+        Assert.AreEqual(4, format.Channels);
+
+        using var pad = new WindowsPad(true, message => Assert.Fail(message));
+        var samples = new short[60];
+        for (int i = 0; i < samples.Length; i += 2)
+        {
+            samples[i] = 1600;
+            samples[i + 1] = -3200;
+        }
+        pad.Expand(samples);
+        var output = MemoryMarshal.Cast<byte, short>(pad.HapticBuffer);
+        Assert.AreEqual(480 * 4, output.Length);
+        for (int frame = 0; frame < 480; frame++)
+        {
+            int offset = frame * 4;
+            int ramp = Math.Min(frame + 1, 16);
+            Assert.AreEqual((short)0, output[offset]);
+            Assert.AreEqual((short)0, output[offset + 1]);
+            Assert.AreEqual((short)(100 * ramp), output[offset + 2]);
+            Assert.AreEqual((short)(-200 * ramp), output[offset + 3]);
+        }
+    }
+
+    [TestMethod]
     public void ControllerReportsMapMotionTouchAndEffects()
     {
         using var pad = new WindowsPad(true, message => Assert.Fail(message));

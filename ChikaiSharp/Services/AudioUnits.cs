@@ -6,6 +6,7 @@ internal sealed class AudioUnits(bool haptics, Action<ReadOnlySpan<byte>> delive
     private const int Lookahead = 3;
     private readonly byte[][] slots = [new byte[255], new byte[255], new byte[255], new byte[255]];
     private readonly int[] sizes = new int[4];
+    private readonly HapticLayout? layoutDecoder = haptics ? new HapticLayout() : null;
     private ushort next;
     private bool started;
     private bool wrapped;
@@ -13,6 +14,7 @@ internal sealed class AudioUnits(bool haptics, Action<ReadOnlySpan<byte>> delive
     internal void Reset()
     {
         Array.Clear(sizes);
+        layoutDecoder?.Reset();
         started = wrapped = false;
     }
 
@@ -44,10 +46,10 @@ internal sealed class AudioUnits(bool haptics, Action<ReadOnlySpan<byte>> delive
                 next = id;
                 ahead = 0;
             }
-            if (haptics)
+            if (layoutDecoder != null)
             {
                 next = unchecked((ushort)(id + 1));
-                deliver(unit);
+                deliver(layoutDecoder.Decode(id, unit, Environment.TickCount64));
                 continue;
             }
             while (ahead >= Lookahead)
