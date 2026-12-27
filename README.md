@@ -1,12 +1,12 @@
 # ChikaiSharp
 
-ChikaiSharp 是一款面向 **Windows x64** 的非官方 PlayStation 远程游玩客户端。游戏在 PS5 或 PS4 上运行，电脑负责显示画面、播放声音，并将手柄输入传回主机。
+ChikaiSharp 是一款面向 **Windows x64** 的非官方 PlayStation 远程游玩客户端。
 
 支持局域网发现、配对、待机唤醒和 PSN 连接。局域网与远程串流可以分别设置分辨率、帧率和码率。建议先在同一局域网内完成配对和首次播放，再尝试远程连接。
 
 ## 开始使用
 
-运行发布版需要 [.NET 10 Desktop Runtime（Windows x64）](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 和支持 Direct3D 11 视频解码的显卡。安装运行时后，双击 `ChikaiSharp.exe` 即可启动。发布版是单文件应用，**不需要复制旧版本的 DLL**。
+运行发布版需要 [.NET 10 Desktop Runtime（Windows x64）](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 和支持 Direct3D 11 视频解码的显卡。安装运行时后，双击 `ChikaiSharp.exe` 即可启动。
 
 ### 首次连接 PS5
 
@@ -23,13 +23,11 @@ ChikaiSharp 是一款面向 **Windows x64** 的非官方 PlayStation 远程游�
 
 在 PS5 的「设置 → 系统 → 省电 → 待机模式中可使用的功能」中开启「与互联网保持连接」和「允许通过网络启动 PS5」。主机进入待机后，在客户端选中它并点击「唤醒」。
 
-局域网连接时，客户端最多等待 **60 秒**让待机主机上线。主机就绪后会立即继续连接，无需等满 60 秒。完全关机的主机无法通过此方式唤醒。
+完全关机的主机无法通过此方式唤醒。
 
 ### 通过 PSN 连接
 
 打开「配置 → 登录 PSN」，在浏览器中完成登录，将地址栏里的完整跳转地址粘回客户端。点击「PSN 远程连接」，选择目标主机。若设备列表未更新，可使用「配置 → 刷新 PSN 主机」。
-
-**PSN 协商成功不等于公网穿透成功。** 目前已在 PS5 上验证 PSN 注册、播放和重连，实测控制与媒体通道均使用 `LOCAL` 候选。真正跨网的 NAT 穿透尚未完成验收。客户端支持 1–4 个实测 IPv4 UDP 映射，不修改路由器的 UPnP 配置，也不猜测远端端口。
 
 ## 串流操作
 
@@ -47,7 +45,7 @@ ChikaiSharp 是一款面向 **Windows x64** 的非官方 PlayStation 远程游�
 | `h265` | PS5 默认编码，输出 SDR | HEVC 解码器和 NV12 |
 | `h265_hdr` | PS5 HDR 输入 | HEVC Main10、P010 和显卡色彩转换支持 |
 
-Windows 已开启 HDR 时，客户端会向兼容显示器请求 HDR10 输出；在 SDR 显示器上由显卡转换到 BT.709。客户端不会修改系统 HDR 开关。已验证 HDR 输入转 SDR，原生 HDR 显示效果和色准仍需实测。
+Windows 已开启 HDR 时，客户端会向兼容显示器请求 HDR10 输出；在 SDR 显示器上由显卡转换到 BT.709。客户端不会修改系统 HDR 开关。
 
 ### 声音和手柄
 
@@ -70,9 +68,7 @@ Windows 已开启 HDR 时，客户端会向兼容显示器请求 HDR10 输出；
 
 ## 从源码构建
 
-在 Windows x64 上安装 .NET 10 SDK，然后在包含 `ChikaiSharp.slnx` 的项目根目录打开终端。
-
-**正式应用和协议回归均不需要 C 工具链。** 首次构建需能还原 NuGet 包。协议生成器由 `Grpc.Tools` 提供，只在构建时使用。在仓库根目录执行以下命令即可运行：
+在 Windows x64 上安装 .NET 10 SDK，然后在包含 `ChikaiSharp.slnx` 的项目根目录打开终端。在仓库根目录执行以下命令即可运行：
 
 ```powershell
 dotnet run --project .\ChikaiSharp\ChikaiSharp.csproj
@@ -87,28 +83,9 @@ dotnet publish .\ChikaiSharp\ChikaiSharp.csproj -c Release
 
 发布完成后，打开 `ChikaiSharp\bin\Release\net10.0-windows\win-x64\publish`，运行其中的 `ChikaiSharp.exe`。
 
-### 回归测试
-
-在 Visual Studio 测试资源管理器中运行 `ChikaiSharp.Test`，或在仓库根目录执行以下命令。默认测试使用回环网络和固定向量，不访问真实主机或录音设备。配对测试需要本机 TCP/UDP 9295 空闲。
-
-```powershell
-dotnet test .\ChikaiSharp.slnx --filter "TestCategory!=Hardware"
-```
-
-设备测试默认跳过。每次只选择一个场景，例如以下命令验证默认 WASAPI 端点的静音播放：
-
-```powershell
-dotnet test .\ChikaiSharp.Test\ChikaiSharp.Test.csproj -c Release --filter TestCategory=Hardware --environment CHIKAI_TEST_SCENARIO=wasapi
-```
-
-- `h264`、`hevc`、`main10`、`hdr10`：使用 PATH 中的 FFmpeg 生成 120 帧测试视频，需要交互桌面和相应的系统解码器。
-- `video`、`recovery`、`frame-gap`：连接已配对的 PS5，分别测试视频、分片丢失和整帧丢失恢复。
-- `lan`、`lan-hevc`、`lan-hdr10`、`audio`、`interrupt`：局域网窗口播放与重连，`audio` 为 HEVC 静音音视频，`interrupt` 会中断本次测试的控制连接。
-- `psn`、`psn-retry`：使用当前 PSN 登录状态，要求唯一匹配的已配对 PS5。后者会先取消连接再重试。真实设备场景不要并发运行。判断公网穿透是否成功时，需确认电脑和主机处于不同网络。
-
 ## 项目结构与技术栈
 
-ChikaiSharp 使用 C#、.NET 10 和 WPF。局域网与 PSN 共用托管串流管线，不加载 `chikai.dll`。视频通过 Media Foundation 硬件解码并使用 Direct3D 11 显示；音频由 Concentus 编解码 Opus，通过 NAudio.Wasapi 接入 Windows 共享模式。
+ChikaiSharp 基于 .NET 10 的 WPF 架构。局域网与 PSN 共用托管串流管线。视频通过 Media Foundation 硬件解码并使用 Direct3D 11 显示。音频由 Concentus 编解码 Opus，通过 NAudio.Wasapi 接入 Windows 共享模式。
 
 | 路径 | 内容 |
 | --- | --- |
@@ -117,4 +94,4 @@ ChikaiSharp 使用 C#、.NET 10 和 WPF。局域网与 PSN 共用托管串流管
 | [服务层](ChikaiSharp/Services/) | 局域网、PSN、视频、音频与手柄 |
 | [ChikaiSharp.Test](ChikaiSharp.Test/) | MSTest 回归测试、固定向量和显式启用的设备测试，不进入正式发布版 |
 
-协议移植基于 [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng)，相关源文件保留了原有的 SPDX 许可标识。ChikaiSharp 与 Sony Interactive Entertainment 无隶属关系。
+协议移植基于 [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng)，ChikaiSharp 与 Sony Interactive Entertainment 无隶属关系。
