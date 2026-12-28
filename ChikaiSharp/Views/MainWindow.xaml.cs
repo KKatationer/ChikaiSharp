@@ -14,7 +14,6 @@ namespace ChikaiSharp.Views;
 public partial class MainWindow : Window
 {
     private readonly MainWindowViewModel viewModel;
-    private readonly Action restoreGeometry;
     private readonly List<ConsoleDiscovery> services = [];
     private readonly SortedDictionary<int, List<FoundHost>> networks = [];
     private int generation;
@@ -26,7 +25,7 @@ public partial class MainWindow : Window
         viewModel = new MainWindowViewModel(new Profile(), Connect, Pair, Delete, Forget, EditPin);
         DataContext = viewModel;
         InitializeComponent();
-        restoreGeometry = StreamGeometry.Attach(this, () => profile, "geometry");
+        StreamGeometry.Attach(this, profile, "geometry");
         Loaded += (_, _) =>
         {
             try
@@ -412,7 +411,7 @@ public partial class MainWindow : Window
             if (Selected is not { Registered: true } host)
                 return;
             if (
-                Prompt.Show(this, $"删除 {host.DisplayName} 在当前配置中的配对记录？再次串流需要重新配对。", "删除配对记录", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes
+                Prompt.Show(this, $"删除 {host.DisplayName} 的配对记录？再次串流需要重新配对。", "删除配对记录", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes
             )
                 return;
             profile.RemoveRegistration(host.Mac);
@@ -423,13 +422,13 @@ public partial class MainWindow : Window
         Guard(() =>
         {
             if (
-                Prompt.Show(this, "清除当前配置保存的 PSN 登录信息和账号 ID？", "清除 PSN 凭据", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes
+                Prompt.Show(this, "清除已保存的 PSN 登录信息和账号 ID？", "清除 PSN 凭据", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes
             )
                 return;
             viewModel.ResetRemoteHosts();
             profile.ClearPsn();
             viewModel.Reload();
-            viewModel.Status = "已清除当前配置的 PSN 凭据。";
+            viewModel.Status = "已清除 PSN 凭据。";
         });
 
     private void EditPin() =>
@@ -457,7 +456,7 @@ public partial class MainWindow : Window
                 .ToArray();
             if (entries.Length == 0)
             {
-                viewModel.Status = "当前配置没有已隐藏主机。";
+                viewModel.Status = "没有已隐藏的主机。";
                 return;
             }
             bool privacy = profile
@@ -592,23 +591,32 @@ public partial class MainWindow : Window
             })
         )
             return;
-        string address = addr.Text.Trim(),
-            passcode = login.Text;
+        string address = addr.Text.Trim();
+        string passcode = login.Text;
         int target = new[] { 1000100, 1000, 900, 800 }[model.SelectedIndex];
         string? online = model.SelectedIndex == 3 ? id.Text.Trim() : null;
-        uint code = uint.Parse(pin.Text),
-            consolePin = passcode.Length == 0 ? 0 : uint.Parse(passcode);
+        uint code = uint.Parse(pin.Text);
         viewModel.IsPairing = true;
         viewModel.Status = "正在等待主机完成配对…";
         try
         {
-            var result = new RegistrationProgress(this).Run(address, target, account, online, code, consolePin);
-            if (!result.HasValue)
+            var result = new RegistrationProgress(this).Run(
+                address,
+                target,
+                account,
+                online,
+                code);
+            if (result == null)
             {
                 viewModel.Status = "配对未完成。";
                 return;
             }
-            profile.StoreRegistration(address == "255.255.255.255" ? "" : address, result.Value, passcode);
+            profile.StoreRegistration(
+                address == "255.255.255.255" ? "" : address,
+                result with
+                {
+                    Pin = passcode
+                });
             ReloadDiscoveryTargets();
             viewModel.Status = "配对完成。";
         }
@@ -674,12 +682,18 @@ public partial class MainWindow : Window
         {
             if (remote != null)
                 PauseDiscovery();
+            Hide();
             stream.ShowDialog();
         }
         finally
         {
-            if (pausedDiscovery && viewModel.DiscoveryEnabled && IsVisible)
-                Guard(StartDiscovery);
+            if (IsLoaded && !Dispatcher.HasShutdownStarted)
+            {
+                Show();
+                Activate();
+                if (pausedDiscovery && viewModel.DiscoveryEnabled)
+                    Guard(StartDiscovery);
+            }
         }
         if (stream.EndMessage != null)
             viewModel.Status = stream.EndMessage;
@@ -712,7 +726,7 @@ public partial class MainWindow : Window
             viewModel.ResetRemoteHosts();
             viewModel.Reload();
             if (await PsnLogin.SignIn(this, profile))
-                viewModel.Status = "PSN 登录完成，账号 ID 已保存到当前配置。";
+                viewModel.Status = "PSN 登录完成，账号 ID 已保存。";
             _ = viewModel.RefreshRemoteHosts();
         }
         catch (Exception ex)
@@ -793,96 +807,13 @@ public partial class MainWindow : Window
     private void Settings_Click(object sender, RoutedEventArgs e) =>
         Guard(() => VideoSettingsDialog.Edit(this, profile));
 
-    private void ApplyProfile(Profile next)
-    {
-        StopDiscovery();
-        viewModel.ChangeProfile(next);
-        restoreGeometry();
-        viewModel.Reload();
-        if (viewModel.CoreReady)
-            _ = viewModel.RefreshRemoteHosts();
-        viewModel.DiscoveryEnabled = !profile
-            .Setting("auto_discovery", "true")
-            .Equals("false", StringComparison.OrdinalIgnoreCase);
-        if (viewModel.CoreReady && viewModel.DiscoveryEnabled)
-            StartDiscovery();
-        else
-            viewModel.Status = "自动发现已暂停。";
-    }
-
-    private void CreateProfile_Click(object sender, RoutedEventArgs e) =>
+    private void OpenProfileFolder_Click(object sender, RoutedEventArgs e) =>
         Guard(() =>
         {
-            var form = new Form(this, "新建配置", "创建并切换");
-            var name = form.Text("配置名称");
-            if (form.Accept(() => string.IsNullOrWhiteSpace(name.Text) ? "请输入名称。" : null))
-                ApplyProfile(profile.ChangeProfile(name.Text.Trim(), create: true));
-        });
-
-    private void SwitchProfile_Click(object sender, RoutedEventArgs e) =>
-        Guard(() => SelectProfile(false));
-
-    private void DeleteProfile_Click(object sender, RoutedEventArgs e) =>
-        Guard(() => SelectProfile(true));
-
-    private void ExportProfile_Click(object sender, RoutedEventArgs e) =>
-        Guard(() =>
-        {
-            var dialog = new Microsoft.Win32.SaveFileDialog
+            System.IO.Directory.CreateDirectory(profile.Folder);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(profile.Folder)
             {
-                Filter = "chiaki-ng 配置 (*.ini)|*.ini",
-                DefaultExt = ".ini",
-                FileName = "ChikaiSharp.ini",
-            };
-            if (dialog.ShowDialog(this) == true)
-            {
-                profile.Export(dialog.FileName);
-                viewModel.Status = "配置已导出。";
-            }
+                UseShellExecute = true,
+            });
         });
-
-    private void ImportProfile_Click(object sender, RoutedEventArgs e) =>
-        Guard(() =>
-        {
-            var dialog = new Microsoft.Win32.OpenFileDialog
-            {
-                Filter = "chiaki-ng 配置 (*.ini)|*.ini",
-            };
-            if (dialog.ShowDialog(this) != true)
-                return;
-            var values = QtSettingsFile.Read(dialog.FileName);
-            string name = values.GetValueOrDefault("settings/this_profile") as string ?? "";
-            if (
-                Prompt.Show(this, $"导入并替换配置“{(name.Length == 0 ? "默认配置" : name)}”的设置与配对记录？", "导入配置", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes
-            )
-                return;
-            ApplyProfile(profile.Import(values));
-            viewModel.Status = "配置已导入。";
-        });
-
-    private void SelectProfile(bool delete)
-    {
-        var names = profile
-            .ProfileNames()
-            .Where(n => !delete || (n.Length > 0 && !n.Equals(profile.Name, StringComparison.OrdinalIgnoreCase)))
-            .ToList();
-        if (names.Count == 0)
-        {
-            viewModel.Status = "没有可删除的其他配置。";
-            return;
-        }
-        var form = new Form(this, delete ? "删除配置" : "切换配置", delete ? "删除" : "切换");
-        var labels = names.Select(n => n.Length == 0 ? "默认配置" : n).ToArray();
-        var selected = form.Choice("配置名称", labels, labels[0]);
-        selected.SelectedIndex = Math.Max(0, names.IndexOf(profile.Name));
-        if (!form.Accept())
-            return;
-        string name = names[selected.SelectedIndex];
-        if (
-            delete
-            && Prompt.Show(this, $"删除 {name} 以及其中的配对记录和设置？", "删除配置", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes
-        )
-            return;
-        ApplyProfile(profile.ChangeProfile(name, delete: delete));
-    }
 }

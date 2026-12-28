@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -16,8 +15,6 @@ namespace ChikaiSharp.Services;
 
 internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
 {
-    private int BindingCount { get; } = bindings is >= 1 and <= 4 ? bindings : throw new ArgumentOutOfRangeException(nameof(bindings));
-
     private const string Sessions = "https://web.np.playstation.com/api/sessionManager/v1/remotePlaySessions";
 
     private const string Discovery = "https://mobile-pushcl.np.communication.playstation.net/np/serveraddr?version=2.1&fields=keepAliveStatus&keepAliveStatusType=3";
@@ -36,7 +33,6 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
     private readonly CancellationTokenSource stop = new CancellationTokenSource();
     private readonly SemaphoreSlim gate = new SemaphoreSlim(1);
     private readonly Channel<JsonElement> pushes = Channel.CreateBounded<JsonElement>(64);
-    internal ChannelWriter<JsonElement> Notifications => pushes.Writer;
     private Task pump = Task.CompletedTask;
 
     private Socket? ctrl;
@@ -55,109 +51,23 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
     private readonly byte[] hash = RandomNumberGenerator.GetBytes(20);
     private int nextId = 1;
 
+    private readonly List<(string Type, JsonElement Value, JsonElement Sender)> pending = [];
+    private readonly HashSet<int> acknowledgedOffers = [];
+    private const uint Cookie = 0x2112a442;
+
+    internal const string Prefix = "ver=1.0, type=text, body=";
+
+    private int BindingCount { get; } = bindings is >= 1 and <= 4 ? bindings : throw new ArgumentOutOfRangeException(nameof(bindings));
+
+    internal ChannelWriter<JsonElement> Notifications => pushes.Writer;
+
     internal byte[] Data1 { get; } = RandomNumberGenerator.GetBytes(16);
+
     internal byte[] Data2 { get; } = RandomNumberGenerator.GetBytes(16);
+
     internal byte[] CustomData1 { get; private set; } = [];
+
     internal string RegistLocalIp { get; private set; } = "";
-
-    internal async Task<Socket> ConnectAsync(byte[] uid, bool ps5, ulong expectedAccount, Action<int> stage, CancellationToken cancel)
-    {
-        if (uid.Length != 32)
-            throw new ArgumentException("Expected 32-byte DUID", nameof(uid));
-        string target = Convert.ToHexStringLower(uid);
-        await gate.WaitAsync(cancel);
-        try
-        {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            if (started)
-                throw new InvalidOperationException("PSN session already started");
-            started = true;
-            platform = ps5 ? "PS5" : "PS4";
-            device = ps5 ? target : "";
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel, stop.Token);
-            var ct = deadline.Token;
-            int phase = 0;
-            try
-            {
-                stage(0);
-                ArgumentException.ThrowIfNullOrWhiteSpace(token);
-                stage(phase = 1);
-                deadline.CancelAfter(30000);
-                await CreateAsync(ct);
-                if (account != expectedAccount.ToString(CultureInfo.InvariantCulture))
-                    throw new InvalidDataException("PSN 会话账号与当前配置不一致。");
-                stage(phase = 2);
-                deadline.CancelAfter(30000);
-                await StartAsync(ps5, ct);
-                stage(phase = 3);
-                deadline.CancelAfter(90000);
-                return ctrl = await NegotiateAsync(ct);
-            }
-            catch (OperationCanceledException ex)
-                when (!cancel.IsCancellationRequested && !stop.IsCancellationRequested)
-            {
-                if (phase == 2)
-                    stage(4);
-                if (phase == 3)
-                    stage(5);
-                throw new TimeoutException($"PSN phase {phase} timed out", ex);
-            }
-            catch (TimeoutException) when (phase == 3)
-            {
-                stage(5);
-                throw;
-            }
-            finally
-            {
-                if (ctrl is null)
-                    await CleanupAsync();
-            }
-        }
-        finally
-        {
-            gate.Release();
-        }
-    }
-
-    internal async Task<Socket> DataAsync(CancellationToken cancel)
-    {
-        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-        await gate.WaitAsync(cancel);
-        try
-        {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            if (ctrl is null || media is not null)
-                throw new InvalidOperationException("Expected CTRL only");
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel, stop.Token);
-            deadline.CancelAfter(90000);
-            try
-            {
-                return media = await NegotiateAsync(deadline.Token);
-            }
-            catch (OperationCanceledException ex)
-                when (!cancel.IsCancellationRequested && !stop.IsCancellationRequested)
-            {
-                throw new TimeoutException("PSN media negotiation timed out", ex);
-            }
-            finally
-            {
-                if (media is null)
-                    await CleanupAsync();
-            }
-        }
-        finally
-        {
-            gate.Release();
-        }
-    }
-
-    internal static bool Sony(Uri uri) =>
-        uri.IsDefaultPort
-        && uri.UserInfo.Length == 0
-        && (
-            uri.IdnHost.EndsWith(".playstation.net", StringComparison.OrdinalIgnoreCase)
-            || uri.IdnHost.EndsWith(".playstation.com", StringComparison.OrdinalIgnoreCase)
-        );
 
     private async Task<JsonElement> RequestAsync(HttpMethod method, string url, object? body, CancellationToken ct, bool json = false)
     {
@@ -293,16 +203,6 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
         CustomData1 = DecodeCustom(Text(Data(await WaitAsync("rps:customData1:updated", ct)), "customData1"));
     }
 
-    internal static byte[] DecodeCustom(string encoded)
-    {
-        if (encoded.Length != 32)
-            throw new InvalidDataException("Invalid customData1 envelope");
-        var value = Convert.FromBase64String(Encoding.ASCII.GetString(Convert.FromBase64String(encoded)));
-        if (value.Length is < 16 or > 20)
-            throw new InvalidDataException("Invalid customData1 length");
-        return value[..16];
-    }
-
     private async Task ReceiveAsync(CancellationToken ct)
     {
         try
@@ -344,16 +244,6 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
         }
     }
 
-    internal static string Model(JsonElement member) =>
-        !member.TryGetProperty("platform", out var p)
-            ? "absent"
-            : p.GetString() switch
-            {
-                "PROSPERO" or "PS5" => "PS5",
-                "ORBIS" or "PS4" => "PS4",
-                _ => "unknown",
-            };
-
     private bool Matches(JsonElement member) =>
         (!member.TryGetProperty("accountId", out var id) || id.ToString() == account)
         && (Model(member) == "absent" || Model(member) == platform)
@@ -365,103 +255,6 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
 
     private static JsonElement Data(JsonElement push) =>
         push.GetProperty("body").GetProperty("data");
-
-    private readonly List<(string Type, JsonElement Value, JsonElement Sender)> pending = [];
-
-    internal async Task<JsonElement> WaitAsync(string type, CancellationToken ct, int? request = null)
-    {
-        const string prefix = "psn:sessionManager:sys:";
-        while (true)
-        {
-            ct.ThrowIfCancellationRequested();
-            int index = pending.FindIndex(x => x.Type == type && (request == null || x.Value.GetProperty("reqId").GetInt32() == request));
-            if (index >= 0)
-            {
-                var (_, result, source) = pending[index];
-                pending.RemoveAt(index);
-                if (source.ValueKind != JsonValueKind.Undefined && !Matches(source))
-                    throw new InvalidDataException("Unexpected PSN sender");
-                return result;
-            }
-            JsonElement item;
-            try
-            {
-                item = await pushes.Reader.ReadAsync(ct);
-            }
-            catch (ChannelClosedException ex)
-            {
-                throw new IOException("PSN 推送通道已结束。", ex);
-            }
-            var name = Text(item, "dataType");
-            if (!name.StartsWith(prefix, StringComparison.Ordinal))
-                continue;
-            name = name[prefix.Length..];
-            if (
-                name
-                is not (
-                    "remotePlaySession:created"
-                    or "rps:members:created"
-                    or "rps:customData1:updated"
-                    or "rps:sessionMessage:created"
-                    or "rps:members:deleted"
-                    or "remotePlaySession:deleted"
-                )
-            )
-                continue;
-            var data = Data(item);
-            if (
-                !data.TryGetProperty("sessionId", out var id)
-                || !string.Equals(id.GetString(), sessionId, StringComparison.OrdinalIgnoreCase)
-            )
-                continue;
-            if (name is "remotePlaySession:deleted" or "rps:members:deleted")
-                throw new IOException("Remote Play session ended");
-            JsonElement sender = default;
-            if (name == "rps:sessionMessage:created")
-            {
-                var msg = data.GetProperty("sessionMessage");
-                if (msg.TryGetProperty("channel", out var ch) && ch.GetString() != "remote_play:1")
-                    continue;
-                if (!msg.TryGetProperty("from", out sender))
-                    data.TryGetProperty("from", out sender);
-                if (sender.ValueKind != JsonValueKind.Undefined && !Matches(sender))
-                    continue;
-                item = ParsePayload(Text(msg, "payload"));
-                name = Text(item, "action");
-                if (name == "TERMINATE" || item.GetProperty("error").GetInt32() != 0)
-                    throw new IOException("Remote Play negotiation rejected");
-                if (name is not ("RESULT" or "ACCEPT" or "OFFER"))
-                    continue;
-                if (
-                    name == "OFFER"
-                    && acknowledgedOffers.Contains(item.GetProperty("reqId").GetInt32())
-                )
-                {
-                    await SendAsync("RESULT", item.GetProperty("reqId").GetInt32(), new
-                    {
-                    }, ct);
-                    continue;
-                }
-            }
-            if (pending.Count >= 32)
-                throw new InvalidDataException("Too many pending PSN messages");
-            pending.Add((name, item, sender));
-        }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        stop.Cancel();
-        await gate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            await CleanupAsync().ConfigureAwait(false);
-        }
-        finally
-        {
-            gate.Release();
-        }
-    }
 
     private async Task CleanupAsync()
     {
@@ -494,18 +287,6 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
             CryptographicOperations.ZeroMemory(Data2);
             CryptographicOperations.ZeroMemory(CustomData1);
         }
-    }
-
-    internal const string Prefix = "ver=1.0, type=text, body=";
-    private readonly HashSet<int> acknowledgedOffers = [];
-
-    internal static JsonElement ParsePayload(string payload)
-    {
-        if (!payload.StartsWith(Prefix, StringComparison.Ordinal))
-            throw new InvalidDataException("Invalid PSN payload");
-        string json = payload[Prefix.Length..]
-            .Replace("\"localPeerAddr\":,", "\"localPeerAddr\":{},", StringComparison.Ordinal);
-        return JsonSerializer.Deserialize<JsonElement>(json);
     }
 
     private object Connection(ushort peerSid, object[] candidate, bool accept) =>
@@ -559,33 +340,6 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
             return false;
         var b = ip.GetAddressBytes();
         return b[0] is > 0 and < 224 and not 127 && !(b[0] == 169 && b[1] == 254) && b[3] != 255;
-    }
-
-    internal static PsnEndpoint[] Candidates(JsonElement array)
-    {
-        if (array.GetArrayLength() > 128)
-            throw new InvalidDataException("Excess PSN candidates");
-        var list = new List<PsnEndpoint>();
-        foreach (var item in array.EnumerateArray())
-        {
-            var type = Text(item, "type");
-            var address = Text(item, "addr");
-            if (
-                type is not ("LOCAL" or "STATIC" or "STUN" or "DERIVED")
-                || !IPAddress.TryParse(address, out var ip)
-                || !Unicast(ip)
-                || address != ip.ToString()
-                || !item.GetProperty("port").TryGetUInt16(out ushort port)
-                || port == 0
-            )
-                continue;
-            var ep = new IPEndPoint(ip, port);
-            if (!list.Any(c => c.Address.Equals(ep)))
-                list.Add(new PsnEndpoint(type, ep));
-        }
-        if (list.Count == 0)
-            throw new InvalidDataException("No usable console candidate");
-        return list.ToArray();
     }
 
     private async Task<Socket> NegotiateAsync(CancellationToken ct)
@@ -678,34 +432,6 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
     private static Socket Udp() =>
         new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
 
-    internal static byte[] Packet(PsnIdentity source, PsnIdentity destination, ReadOnlySpan<byte> nonce, IPEndPoint? observed = null)
-    {
-        byte[] packet = new byte[88];
-        packet[0] = observed == null ? (byte)6 : (byte)7;
-        source.Hash.CopyTo(packet, 4);
-        destination.Hash.CopyTo(packet, 0x24);
-        WriteUInt16BigEndian(packet.AsSpan(0x44), source.Sid);
-        WriteUInt16BigEndian(packet.AsSpan(0x46), destination.Sid);
-        nonce.CopyTo(packet.AsSpan(0x4b, 5));
-        if (observed != null)
-        {
-            var ip = observed.Address.GetAddressBytes();
-            for (int i = 0; i < 4; i++)
-                packet[0x50 + i] = (byte)(ip[i] ^ packet[0x44 + i]);
-            WriteUInt16BigEndian(packet.AsSpan(0x54), (ushort)(observed.Port ^ source.Sid));
-        }
-        return packet;
-    }
-
-    internal static bool Valid(ReadOnlySpan<byte> packet, PsnIdentity peer, PsnIdentity self, ReadOnlySpan<byte> nonce) =>
-        packet.Length == 88
-        && ReadUInt32BigEndian(packet) is 0x06000000 or 0x07000000
-        && ReadUInt16BigEndian(packet[0x44..]) == peer.Sid
-        && ReadUInt16BigEndian(packet[0x46..]) == self.Sid
-        && packet.Slice(4, 20).SequenceEqual(peer.Hash)
-        && packet.Slice(0x24, 20).SequenceEqual(self.Hash)
-        && (packet[0] == 6 || packet.Slice(0x4b, 5).SequenceEqual(nonce));
-
     private async Task<(PsnBinding, PsnEndpoint)> SelectAsync(List<PsnBinding> bindings, PsnEndpoint[] targets, PsnIdentity peer, CancellationToken ct)
     {
         using var race = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -744,6 +470,320 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
             }
         }
     }
+
+    private static bool Transient(SocketException e) =>
+        e.SocketErrorCode
+            is SocketError.ConnectionReset
+                or SocketError.ConnectionRefused
+                or SocketError.NetworkUnreachable
+                or SocketError.HostUnreachable
+                or SocketError.MessageSize;
+
+    private static async Task<IPEndPoint?> DiscoverAsync(Socket socket, CancellationToken ct)
+    {
+        byte[] buffer = new byte[2048];
+        foreach (
+            var (host, port) in new[]
+            {
+                ("stun.moonlight-stream.org", 3478),
+                ("stun.l.google.com", 19302),
+            }
+        )
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(2000);
+            try
+            {
+                var addresses = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, timeout.Token);
+                if (addresses.FirstOrDefault(Unicast) is not { } ip)
+                    continue;
+                var server = new IPEndPoint(ip, port);
+                var request = StunRequest();
+                await socket.SendToAsync(request, SocketFlags.None, server, timeout.Token);
+                while (!timeout.IsCancellationRequested)
+                {
+                    var result = await socket.ReceiveFromAsync(buffer, SocketFlags.None, new IPEndPoint(IPAddress.Any, 0), timeout.Token);
+                    if (
+                        result.RemoteEndPoint.Equals(server)
+                        && StunResponse(buffer.AsSpan(0, result.ReceivedBytes), request)
+                            is { } mapped
+                    )
+                        return mapped;
+                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+            catch (SocketException ex)
+            {
+                System.Diagnostics.Trace.WriteLine($"STUN: {ex.SocketErrorCode}");
+            }
+        }
+        ct.ThrowIfCancellationRequested();
+        return null;
+    }
+
+    internal async Task<Socket> ConnectAsync(byte[] uid, bool ps5, ulong expectedAccount, Action<int> stage, CancellationToken cancel)
+    {
+        if (uid.Length != 32)
+            throw new ArgumentException("Expected 32-byte DUID", nameof(uid));
+        string target = Convert.ToHexStringLower(uid);
+        await gate.WaitAsync(cancel);
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (started)
+                throw new InvalidOperationException("PSN session already started");
+            started = true;
+            platform = ps5 ? "PS5" : "PS4";
+            device = ps5 ? target : "";
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel, stop.Token);
+            var ct = deadline.Token;
+            int phase = 0;
+            try
+            {
+                stage(0);
+                ArgumentException.ThrowIfNullOrWhiteSpace(token);
+                stage(phase = 1);
+                deadline.CancelAfter(30000);
+                await CreateAsync(ct);
+                if (account != expectedAccount.ToString(CultureInfo.InvariantCulture))
+                    throw new InvalidDataException("PSN 会话账号与当前配置不一致。");
+                stage(phase = 2);
+                deadline.CancelAfter(30000);
+                await StartAsync(ps5, ct);
+                stage(phase = 3);
+                deadline.CancelAfter(90000);
+                return ctrl = await NegotiateAsync(ct);
+            }
+            catch (OperationCanceledException ex)
+                when (!cancel.IsCancellationRequested && !stop.IsCancellationRequested)
+            {
+                if (phase == 2)
+                    stage(4);
+                if (phase == 3)
+                    stage(5);
+                throw new TimeoutException($"PSN phase {phase} timed out", ex);
+            }
+            catch (TimeoutException) when (phase == 3)
+            {
+                stage(5);
+                throw;
+            }
+            finally
+            {
+                if (ctrl is null)
+                    await CleanupAsync();
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    internal async Task<Socket> DataAsync(CancellationToken cancel)
+    {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        await gate.WaitAsync(cancel);
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (ctrl is null || media is not null)
+                throw new InvalidOperationException("Expected CTRL only");
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel, stop.Token);
+            deadline.CancelAfter(90000);
+            try
+            {
+                return media = await NegotiateAsync(deadline.Token);
+            }
+            catch (OperationCanceledException ex)
+                when (!cancel.IsCancellationRequested && !stop.IsCancellationRequested)
+            {
+                throw new TimeoutException("PSN media negotiation timed out", ex);
+            }
+            finally
+            {
+                if (media is null)
+                    await CleanupAsync();
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    internal static bool Sony(Uri uri) =>
+        uri.IsDefaultPort
+        && uri.UserInfo.Length == 0
+        && (
+            uri.IdnHost.EndsWith(".playstation.net", StringComparison.OrdinalIgnoreCase)
+            || uri.IdnHost.EndsWith(".playstation.com", StringComparison.OrdinalIgnoreCase)
+        );
+
+    internal static byte[] DecodeCustom(string encoded)
+    {
+        if (encoded.Length != 32)
+            throw new InvalidDataException("Invalid customData1 envelope");
+        var value = Convert.FromBase64String(Encoding.ASCII.GetString(Convert.FromBase64String(encoded)));
+        if (value.Length is < 16 or > 20)
+            throw new InvalidDataException("Invalid customData1 length");
+        return value[..16];
+    }
+
+    internal static string Model(JsonElement member) =>
+        !member.TryGetProperty("platform", out var p)
+            ? "absent"
+            : p.GetString() switch
+            {
+                "PROSPERO" or "PS5" => "PS5",
+                "ORBIS" or "PS4" => "PS4",
+                _ => "unknown",
+            };
+
+    internal async Task<JsonElement> WaitAsync(string type, CancellationToken ct, int? request = null)
+    {
+        const string prefix = "psn:sessionManager:sys:";
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            int index = pending.FindIndex(x => x.Type == type && (request == null || x.Value.GetProperty("reqId").GetInt32() == request));
+            if (index >= 0)
+            {
+                var (_, result, source) = pending[index];
+                pending.RemoveAt(index);
+                if (source.ValueKind != JsonValueKind.Undefined && !Matches(source))
+                    throw new InvalidDataException("Unexpected PSN sender");
+                return result;
+            }
+            JsonElement item;
+            try
+            {
+                item = await pushes.Reader.ReadAsync(ct);
+            }
+            catch (ChannelClosedException ex)
+            {
+                throw new IOException("PSN 推送通道已结束。", ex);
+            }
+            var name = Text(item, "dataType");
+            if (!name.StartsWith(prefix, StringComparison.Ordinal))
+                continue;
+            name = name[prefix.Length..];
+            if (
+                name
+                is not (
+                    "remotePlaySession:created"
+                    or "rps:members:created"
+                    or "rps:customData1:updated"
+                    or "rps:sessionMessage:created"
+                    or "rps:members:deleted"
+                    or "remotePlaySession:deleted"
+                )
+            )
+                continue;
+            var data = Data(item);
+            if (
+                !data.TryGetProperty("sessionId", out var id)
+                || !string.Equals(id.GetString(), sessionId, StringComparison.OrdinalIgnoreCase)
+            )
+                continue;
+            if (name is "remotePlaySession:deleted" or "rps:members:deleted")
+                throw new IOException("Remote Play session ended");
+            JsonElement sender = default;
+            if (name == "rps:sessionMessage:created")
+            {
+                var msg = data.GetProperty("sessionMessage");
+                if (msg.TryGetProperty("channel", out var ch) && ch.GetString() != "remote_play:1")
+                    continue;
+                if (!msg.TryGetProperty("from", out sender))
+                    data.TryGetProperty("from", out sender);
+                if (sender.ValueKind != JsonValueKind.Undefined && !Matches(sender))
+                    continue;
+                item = ParsePayload(Text(msg, "payload"));
+                name = Text(item, "action");
+                if (name == "TERMINATE" || item.GetProperty("error").GetInt32() != 0)
+                    throw new IOException("Remote Play negotiation rejected");
+                if (name is not ("RESULT" or "ACCEPT" or "OFFER"))
+                    continue;
+                if (
+                    name == "OFFER"
+                    && acknowledgedOffers.Contains(item.GetProperty("reqId").GetInt32())
+                )
+                {
+                    await SendAsync("RESULT", item.GetProperty("reqId").GetInt32(), new
+                    {
+                    }, ct);
+                    continue;
+                }
+            }
+            if (pending.Count >= 32)
+                throw new InvalidDataException("Too many pending PSN messages");
+            pending.Add((name, item, sender));
+        }
+    }
+
+    internal static JsonElement ParsePayload(string payload)
+    {
+        if (!payload.StartsWith(Prefix, StringComparison.Ordinal))
+            throw new InvalidDataException("Invalid PSN payload");
+        string json = payload[Prefix.Length..]
+            .Replace("\"localPeerAddr\":,", "\"localPeerAddr\":{},", StringComparison.Ordinal);
+        return JsonSerializer.Deserialize<JsonElement>(json);
+    }
+
+    internal static PsnEndpoint[] Candidates(JsonElement array)
+    {
+        if (array.GetArrayLength() > 128)
+            throw new InvalidDataException("Excess PSN candidates");
+        var list = new List<PsnEndpoint>();
+        foreach (var item in array.EnumerateArray())
+        {
+            var type = Text(item, "type");
+            var address = Text(item, "addr");
+            if (
+                type is not ("LOCAL" or "STATIC" or "STUN" or "DERIVED")
+                || !IPAddress.TryParse(address, out var ip)
+                || !Unicast(ip)
+                || address != ip.ToString()
+                || !item.GetProperty("port").TryGetUInt16(out ushort port)
+                || port == 0
+            )
+                continue;
+            var ep = new IPEndPoint(ip, port);
+            if (!list.Any(c => c.Address.Equals(ep)))
+                list.Add(new PsnEndpoint(type, ep));
+        }
+        if (list.Count == 0)
+            throw new InvalidDataException("No usable console candidate");
+        return list.ToArray();
+    }
+
+    internal static byte[] Packet(PsnIdentity source, PsnIdentity destination, ReadOnlySpan<byte> nonce, IPEndPoint? observed = null)
+    {
+        byte[] packet = new byte[88];
+        packet[0] = observed == null ? (byte)6 : (byte)7;
+        source.Hash.CopyTo(packet, 4);
+        destination.Hash.CopyTo(packet, 0x24);
+        WriteUInt16BigEndian(packet.AsSpan(0x44), source.Sid);
+        WriteUInt16BigEndian(packet.AsSpan(0x46), destination.Sid);
+        nonce.CopyTo(packet.AsSpan(0x4b, 5));
+        if (observed != null)
+        {
+            var ip = observed.Address.GetAddressBytes();
+            for (int i = 0; i < 4; i++)
+                packet[0x50 + i] = (byte)(ip[i] ^ packet[0x44 + i]);
+            WriteUInt16BigEndian(packet.AsSpan(0x54), (ushort)(observed.Port ^ source.Sid));
+        }
+        return packet;
+    }
+
+    internal static bool Valid(ReadOnlySpan<byte> packet, PsnIdentity peer, PsnIdentity self, ReadOnlySpan<byte> nonce) =>
+        packet.Length == 88
+        && ReadUInt32BigEndian(packet) is 0x06000000 or 0x07000000
+        && ReadUInt16BigEndian(packet[0x44..]) == peer.Sid
+        && ReadUInt16BigEndian(packet[0x46..]) == self.Sid
+        && packet.Slice(4, 20).SequenceEqual(peer.Hash)
+        && packet.Slice(0x24, 20).SequenceEqual(self.Hash)
+        && (packet[0] == 6 || packet.Slice(0x4b, 5).SequenceEqual(nonce));
 
     internal static async Task<(PsnBinding, PsnEndpoint)> PairAsync(PsnBinding binding, PsnEndpoint[] targets, PsnIdentity self, PsnIdentity peer, CancellationToken ct)
     {
@@ -804,16 +844,6 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
         throw new TimeoutException($"PSN UDP: received={received} recognized={recognized} requests={replied.Count} responses={confirmed.Count}");
     }
 
-    private static bool Transient(SocketException e) =>
-        e.SocketErrorCode
-            is SocketError.ConnectionReset
-                or SocketError.ConnectionRefused
-                or SocketError.NetworkUnreachable
-                or SocketError.HostUnreachable
-                or SocketError.MessageSize;
-
-    private const uint Cookie = 0x2112a442;
-
     internal static byte[] StunRequest()
     {
         var message = new byte[20];
@@ -864,45 +894,17 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
         return mapped;
     }
 
-    private static async Task<IPEndPoint?> DiscoverAsync(Socket socket, CancellationToken ct)
+    public async ValueTask DisposeAsync()
     {
-        byte[] buffer = new byte[2048];
-        foreach (
-            var (host, port) in new[]
-            {
-                ("stun.moonlight-stream.org", 3478),
-                ("stun.l.google.com", 19302),
-            }
-        )
+        stop.Cancel();
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(2000);
-            try
-            {
-                var addresses = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, timeout.Token);
-                if (addresses.FirstOrDefault(Unicast) is not { } ip)
-                    continue;
-                var server = new IPEndPoint(ip, port);
-                var request = StunRequest();
-                await socket.SendToAsync(request, SocketFlags.None, server, timeout.Token);
-                while (!timeout.IsCancellationRequested)
-                {
-                    var result = await socket.ReceiveFromAsync(buffer, SocketFlags.None, new IPEndPoint(IPAddress.Any, 0), timeout.Token);
-                    if (
-                        result.RemoteEndPoint.Equals(server)
-                        && StunResponse(buffer.AsSpan(0, result.ReceivedBytes), request)
-                            is { } mapped
-                    )
-                        return mapped;
-                }
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
-            catch (SocketException ex)
-            {
-                System.Diagnostics.Trace.WriteLine($"STUN: {ex.SocketErrorCode}");
-            }
+            await CleanupAsync().ConfigureAwait(false);
         }
-        ct.ThrowIfCancellationRequested();
-        return null;
+        finally
+        {
+            gate.Release();
+        }
     }
 }

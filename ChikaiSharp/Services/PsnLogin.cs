@@ -1,3 +1,5 @@
+using ChikaiSharp.Models;
+using ChikaiSharp.Views.Dialogs;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
@@ -7,8 +9,6 @@ using System.Text;
 using System.Text.Json;
 using System.Web;
 using System.Windows;
-using ChikaiSharp.Models;
-using ChikaiSharp.Views.Dialogs;
 
 namespace ChikaiSharp.Services;
 
@@ -18,8 +18,8 @@ internal static class PsnLogin
     private const string ClientSecret = "mvaiZkRsAsI1IBkY";
     private const string TokenUrl = "https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/token";
     private const string Redirect = "https://remoteplay.dl.playstation.net/remoteplay/redirect";
-    private const string Scope =
-        "psn:clientapp referenceDataService:countryConfig.read pushNotification:webSocket.desktop.connect sessionManager:remotePlaySession.system.update";
+    private const string Scope = "psn:clientapp referenceDataService:countryConfig.read pushNotification:webSocket.desktop.connect sessionManager:remotePlaySession.system.update";
+
     private static readonly HttpClient Http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
     {
         Timeout = TimeSpan.FromSeconds(25),

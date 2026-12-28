@@ -73,16 +73,67 @@ internal static class StreamGeometry
             && dpi > 0;
     }
 
-    internal static Action Attach(Window window, Func<Profile> profile, string key)
+    internal static void SizeForVideo(Window window, FrameworkElement controls)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (!Monitor(MonitorFromWindow(hwnd, 2), out var info, out uint dpi))
+            throw new InvalidOperationException("无法获取串流窗口所在显示器的尺寸。");
+
+        Bounds frame = default;
+        if (!AdjustWindowRectExForDpi(
+            ref frame,
+            GetWindowLong(hwnd, -16),
+            false,
+            GetWindowLong(hwnd, -20),
+            dpi))
+            throw new InvalidOperationException("无法计算串流窗口边框尺寸。");
+
+        double scale = dpi / 96.0;
+        int frameWidth = frame.Right - frame.Left;
+        int frameHeight = frame.Bottom - frame.Top;
+        int availableWidth = info.Work.Right - info.Work.Left - frameWidth;
+        int availableHeight = info.Work.Bottom - info.Work.Top - frameHeight;
+
+        // Measure without wrapping first, then reserve the actual toolbar height at the chosen width.
+        controls.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        int width = Math.Min((int)Math.Round(controls.DesiredSize.Width * scale), availableWidth);
+        while (width > 0)
+        {
+            controls.Measure(new Size(width / scale, double.PositiveInfinity));
+            int barHeight = (int)Math.Round(controls.DesiredSize.Height * scale);
+            int videoHeight = (int)Math.Round(width * 9.0 / 16);
+            if (videoHeight + barHeight <= availableHeight)
+            {
+                int outerWidth = width + frameWidth;
+                int outerHeight = videoHeight + barHeight + frameHeight;
+                int x = info.Monitor.Left + (info.Monitor.Right - info.Monitor.Left - outerWidth) / 2;
+                int y = info.Monitor.Top + (info.Monitor.Bottom - info.Monitor.Top - outerHeight) / 2;
+                if (!SetWindowPos(
+                    hwnd,
+                    0,
+                    Math.Clamp(x, info.Work.Left, info.Work.Right - outerWidth),
+                    Math.Clamp(y, info.Work.Top, info.Work.Bottom - outerHeight),
+                    outerWidth,
+                    outerHeight,
+                    0x14))
+                    throw new InvalidOperationException("无法设置串流窗口的位置和尺寸。");
+                return;
+            }
+            width = (availableHeight - barHeight) * 16 / 9;
+        }
+        throw new InvalidOperationException("显示器工作区不足以容纳串流窗口。");
+    }
+
+    internal static void Attach(Window window, Profile profile, string key)
     {
         nint hwnd = 0;
         string? last = null;
         void RestoreCurrent()
         {
             if (hwnd != 0 && window.WindowState == WindowState.Normal)
-                Restore(hwnd, window, profile().Setting(key, ""));
+                Restore(hwnd, window, profile.Setting(key, ""));
         }
-        if (profile().Setting(key, "").StartsWith("@Rect(", StringComparison.Ordinal))
+        if (profile.Setting(key, "").StartsWith("@Rect(", StringComparison.Ordinal))
             window.WindowStartupLocation = WindowStartupLocation.Manual;
         void Capture()
         {
@@ -127,7 +178,7 @@ internal static class StreamGeometry
             {
                 try
                 {
-                    profile().Set(key, last);
+                    profile.Set(key, last);
                 }
                 catch (Exception ex)
                     when (ex
@@ -140,7 +191,6 @@ internal static class StreamGeometry
                 }
             }
         };
-        return RestoreCurrent;
     }
 
     private static void Restore(nint hwnd, Window window, string value)

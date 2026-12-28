@@ -36,7 +36,8 @@ public sealed class RegistrationTests
     [DataRow("01234567890123456")]
     public async Task RejectInvalidOnlineId(string id)
     {
-        await Assert.ThrowsAsync<ArgumentException>(() => LocalRegistration.RegisterAsync("127.0.0.1", 800, Account, id, Pin, 0, default));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            LocalRegistration.RegisterAsync("127.0.0.1", 800, Account, id, Pin, default));
     }
 
     [TestMethod]
@@ -86,7 +87,13 @@ public sealed class RegistrationTests
         var token = deadline.Token;
         bool ps5 = target == 1000100;
         int version = ps5 ? 3 : 2;
-        var registration = LocalRegistration.RegisterAsync("127.0.0.1", target, Account, Online(target), Pin, 1234, cancel.Token);
+        var registration = LocalRegistration.RegisterAsync(
+            "127.0.0.1",
+            target,
+            Account,
+            Online(target),
+            Pin,
+            cancel.Token);
         var probe = await udp.ReceiveAsync(token);
         Assert.AreEqual($"SRC{version}\0", Encoding.ASCII.GetString(probe.Buffer));
         if (scenario is "cancel" or "timeout")
@@ -132,7 +139,8 @@ public sealed class RegistrationTests
         }
         var result = await registration.WaitAsync(token);
         Assert.AreEqual(target, result.Target);
-        Assert.AreEqual(1234u, result.Pin);
+        Assert.AreEqual("", result.Pin);
+        Assert.AreEqual("Test", result.Name);
         Assert.AreEqual(16u, result.KeyType);
         Assert.AreEqual("010203040506", Convert.ToHexString(result.Mac));
         Assert.AreEqual("61620000000000000000000000000000", Convert.ToHexString(result.RegKey));

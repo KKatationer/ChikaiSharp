@@ -171,7 +171,8 @@ public sealed class PsnTests
         var clear = Encoding.ASCII.GetBytes($"{model}-Mac: 010203040506\r\n{model}-RegistKey: 4142\r\n" + "RP-Key: 000102030405060708090a0b0c0d0e0f\r\n");
         var body = aes.EncryptCfb(clear, aes.IV, PaddingMode.Zeros, 128)[..clear.Length];
         using var stream = new MemoryStream([.. Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {body.Length}\r\n\r\n"), .. body,]);
-        var result = await LocalRegistration.Response(stream, aes, target, 0, default);
+        var result = await LocalRegistration.Response(stream, aes, target, default);
+        Assert.AreEqual("", result.Pin);
         Assert.AreEqual(target, result.Target);
         CollectionAssert.AreEqual(Range(0), result.Key);
         Assert.IsTrue(result.RegKey is [65, 66, 0, ..]);
@@ -205,7 +206,16 @@ public sealed class PsnTests
             await Reply(0xa030, 2, []);
         }
         remote.Move(PsnRudp.Phase.New, PsnRudp.Phase.Registered);
-        var opening = remote.OpenAsync("0123456789abcdef"u8.ToArray(), token);
+        int waits = 0;
+        var opening = remote.OpenAsync(
+            "0123456789abcdef"u8.ToArray(),
+            token,
+            () => waits++);
+        await Handshake();
+        await Receive(0x20);
+        await Reply(0x0230, 3, "HTTP/1.1 403 Busy\r\nRP-Application-Reason: 80108b10\r\n\r\n"u8.ToArray());
+        await Receive(0x24);
+        await Reply(0xc030, 4, []);
         await Handshake();
         var request = await Receive(0x20);
         Assert.IsTrue(request.AsSpan().IndexOf("GET /sie/ps5/rp/sess/init"u8) >= 0);
@@ -213,6 +223,7 @@ public sealed class PsnTests
         await Receive(0x24);
         await Reply(0xc030, 4, []);
         var session = await opening;
+        Assert.AreEqual(1, waits);
         CollectionAssert.AreEqual(Range(0), session.Nonce);
         using var control = new LocalControl(session.Address);
         remote.Attach(control);

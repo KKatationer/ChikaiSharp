@@ -19,14 +19,6 @@ internal static class DisplayOptions
             control.SetBinding(property, new Binding(name) { Source = options, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged, });
         }
 
-        void TextField(string label, string name, bool customSize = false)
-        {
-            var input = form.Text(label);
-            Bind(input, TextBox.TextProperty, name);
-            if (customSize)
-                Bind(input, UIElement.IsEnabledProperty, nameof(options.CustomSize));
-        }
-
         void Toggle(string label, string name)
         {
             var box = new CheckBox { Content = label, Margin = new Thickness(0, 8, 0, 0) };
@@ -37,8 +29,6 @@ internal static class DisplayOptions
         form.Section("窗口与指针");
         var mode = form.Choice("启动窗口模式", options.Modes, options.Modes[options.Mode], fullWidth: true);
         Bind(mode, ComboBox.SelectedIndexProperty, nameof(options.Mode));
-        TextField("自定义宽度", nameof(options.Width), customSize: true);
-        TextField("自定义高度", nameof(options.Height), customSize: true);
         Toggle("双击画面切换全屏", nameof(options.FullscreenDoubleClick));
         Toggle("在串流画面隐藏鼠标指针", nameof(options.HideCursor));
 
@@ -47,7 +37,8 @@ internal static class DisplayOptions
 
         form.Section("统计与提醒");
         Toggle("显示详细串流统计", nameof(options.ShowStats));
-        TextField("弱网络提醒的丢包率（%，0 表示关闭）", nameof(options.LossThreshold));
+        var loss = form.Text("弱网络提醒的丢包率（%，0 表示关闭）");
+        Bind(loss, TextBox.TextProperty, nameof(options.LossThreshold));
         if (form.Accept(options.Validate))
             options.Save(profile);
     }

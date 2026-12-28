@@ -1,6 +1,6 @@
+using ChikaiSharp.Models;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
-using ChikaiSharp.Models;
 using Vortice;
 
 namespace ChikaiSharp.Services;
@@ -20,12 +20,10 @@ internal sealed class WindowsVideoSession
     private Input nextProfile;
     private volatile WindowsCodec codec;
 
-    internal Sample Callback
-    {
-        get;
-    }
+    internal Sample Callback { get; }
 
     internal int Pending => queue.Count;
+
     internal WindowsCodec Codec => codec;
 
     internal string CodecName => codec switch

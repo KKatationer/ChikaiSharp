@@ -1,3 +1,8 @@
+using ChikaiSharp.Models;
+using ChikaiSharp.Services;
+using ChikaiSharp.ViewModels;
+using ChikaiSharp.Views.Controls;
+using ChikaiSharp.Views.Dialogs;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -7,12 +12,6 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
-using ChikaiSharp.Models;
-using ChikaiSharp.Services;
-using ChikaiSharp.ViewModels;
-using ChikaiSharp.Views.Controls;
-using ChikaiSharp.Views.Dialogs;
-using ChikaiSharp.Views.Settings;
 
 namespace ChikaiSharp.Views;
 
@@ -25,90 +24,6 @@ public partial class StreamWindow : Window
         Zoom,
     }
 
-    private PictureMode Mode => (PictureMode)ModeBox.SelectedIndex;
-    private WindowState previousWindowState;
-    private readonly Size windowLimit = new Size(double.PositiveInfinity, double.PositiveInfinity);
-
-    private readonly System.Windows.Threading.DispatcherTimer lossTimer = new System.Windows.Threading.DispatcherTimer()
-    {
-        Interval = TimeSpan.FromMilliseconds(200),
-    };
-
-    private readonly Queue<double> lossSamples = new Queue<double>(11);
-    private double averageLoss;
-
-    internal event Action? StreamConnected;
-
-    internal event Action? PowerChangeSent;
-
-    private int RequestSleep()
-    {
-        int error = lan?.Command(LanControl.UiCommand.Standby) ?? -1;
-        if (error == 0)
-            PowerChangeSent?.Invoke();
-        return error;
-    }
-
-    private LanStream? lan;
-    private bool HasSession => lan != null;
-    private ulong LostFrames => lan?.Lost ?? 0;
-    private double Bitrate => lan?.Bitrate ?? 0;
-    private VideoPacketReceiver? videoPackets;
-    private LocalControl? localControl;
-    private LocalSession? localSession;
-    private SessionLog? sessionLog;
-    private int sessionGeneration;
-    private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
-    private TaskCompletionSource<string?>? startup;
-
-    private PsnSession? pendingRemote;
-    private PsnSession? psnSession;
-
-    private Task remoteStopped = Task.CompletedTask;
-    private bool cancelRequested;
-    private VideoSurface? windowsSurface;
-    private WindowsVideoSession? windowsVideo;
-    private Task videoStopped = Task.CompletedTask;
-
-    private uint videoWidth;
-    private uint videoHeight;
-
-    private readonly Profile streamProfile;
-    private string storedPin;
-    private Form? loginDialog;
-    private bool loginCancelled;
-    private bool ended;
-
-    internal string? EndMessage
-    {
-        get; private set;
-    }
-
-    private WindowsAudio? audio;
-
-    private AudioUnits? soundUnits;
-    private AudioUnits? hapticUnits;
-
-    private WindowsPad? pad;
-    private MicrophonePackets? microphonePackets;
-    private int deviceFailures;
-
-    private readonly System.Windows.Threading.DispatcherTimer padTimer = new System.Windows.Threading.DispatcherTimer()
-    {
-        Interval = TimeSpan.FromMilliseconds(8),
-    };
-
-    private readonly DualSenseSettings padSettings;
-    private readonly bool showStats;
-    private readonly int lossWarning;
-    private static (string Mac, long Timestamp)? lastLocalClose;
-    private bool waitForRelease;
-    private bool connected;
-    private readonly int disabledTracks;
-    private long framesPresented;
-    private bool firstFramePresented;
-    private long nextControlsCheck;
-
     [StructLayout(LayoutKind.Sequential)]
     private struct CursorPoint
     {
@@ -116,32 +31,94 @@ public partial class StreamWindow : Window
         public int Y;
     }
 
-    [DllImport("user32")]
-    private static extern bool GetCursorPos(out CursorPoint position);
+    private const string WaitingForVideo = "已连接 · 正在等待第一帧画面…";
+    private static (string Mac, long Timestamp, Task Stopped)? lastClose;
 
-    private void UpdateControls()
+    private readonly StreamWindowViewModel viewModel;
+    private readonly Profile streamProfile;
+    private readonly ConsoleEntry host;
+    private readonly RemoteConsole? remote;
+    private readonly bool autoRegister;
+    private readonly int? udpBindings;
+    private readonly SessionOptions options;
+    private readonly VideoSettings videoSettings;
+    private readonly (byte[] RegKey, byte[] Key, string Pin) credentials;
+    private readonly bool passive;
+    private readonly int disabledTracks;
+    private readonly bool showStats;
+    private readonly int lossWarning;
+    private readonly string micDevice;
+    private readonly bool startMic;
+    private readonly DualSenseSettings padSettings;
+
+    private readonly DispatcherTimer lossTimer = new()
     {
-        if (viewModel.MenuOverride.HasValue)
-            return;
-        bool visible =
-            WindowStyle != WindowStyle.None
-            || !firstFramePresented
-            || viewModel.Status != ConnectedStatus
-            || Restricted.Visibility == Visibility.Visible
-            || showStats
-            || ControlsBar.IsKeyboardFocusWithin;
-        if (!visible && GetCursorPos(out var cursor))
-        {
-            Point point = PointFromScreen(new Point(cursor.X, cursor.Y));
-            double margin = ControlsBar.IsVisible ? ControlsBar.ActualHeight + 8 : 24;
-            visible =
-                point.X >= 0
-                && point.X <= ActualWidth
-                && point.Y >= ActualHeight - margin
-                && point.Y <= ActualHeight;
-        }
-        viewModel.UpdateMenu(visible);
-    }
+        Interval = TimeSpan.FromMilliseconds(200),
+    };
+
+    private readonly Queue<double> lossSamples = new(11);
+    private double averageLoss;
+    private WindowState previousWindowState;
+
+    private LanStream? lan;
+    private LocalControl? localControl;
+    private LocalSession? localSession;
+    private int sessionGeneration;
+    private readonly CancellationTokenSource lifetime = new();
+    private CancellationTokenSource? attempt;
+    private TaskCompletionSource<string?>? startup;
+    private Task connectionTask = Task.CompletedTask;
+    private int powerGeneration;
+    private bool suspended;
+    private bool exitConfirmed;
+    private bool sleepRequested;
+    private bool waitForRelease;
+    private bool connected;
+    private bool ended;
+    private bool cancelRequested;
+    private string storedPin;
+    private Form? loginDialog;
+    private bool loginCancelled;
+
+    private PsnSession? pendingRemote;
+    private PsnSession? psnSession;
+    private Task remoteStopped = Task.CompletedTask;
+
+    private VideoPacketReceiver? videoPackets;
+    private VideoSurface? windowsSurface;
+    private WindowsVideoSession? windowsVideo;
+    private Task videoStopped = Task.CompletedTask;
+    private uint videoWidth;
+    private uint videoHeight;
+    private long framesPresented;
+    private bool firstFramePresented;
+    private long nextControlsCheck;
+    private long lastSample;
+
+    private WindowsAudio? audio;
+    private AudioUnits? soundUnits;
+    private AudioUnits? hapticUnits;
+    private MicrophonePackets? microphonePackets;
+    private bool? restoreMic;
+    private bool audioReady;
+    private int deviceFailures;
+
+    private readonly DispatcherTimer padTimer = new()
+    {
+        Interval = TimeSpan.FromMilliseconds(8),
+    };
+
+    private readonly Stopwatch frameClock = Stopwatch.StartNew();
+    private WindowsPad? pad;
+    private readonly int?[] contacts = new int?[2];
+    private readonly bool[] contactClicks = new bool[2];
+    private bool mouseClick;
+    private long lastTap = -1000;
+
+    private PictureMode Mode => (PictureMode)ModeBox.SelectedIndex;
+    private bool HasSession => lan != null;
+    private double Bitrate => lan?.Bitrate ?? 0;
+    private bool TouchpadPressed => mouseClick || contactClicks.Contains(true);
 
     private string ConnectedStatus =>
         disabledTracks switch
@@ -152,32 +129,11 @@ public partial class StreamWindow : Window
             _ => "已连接",
         };
 
-    private const string WaitingForVideo = "已连接 · 正在等待第一帧画面…";
-
-    private void FramePresented()
+    internal string? EndMessage
     {
-        framesPresented++;
-        PresentationCompleted?.Invoke();
-        if (firstFramePresented)
-            return;
-        firstFramePresented = true;
-        if (viewModel.Status == WaitingForVideo)
-            viewModel.Status = ConnectedStatus;
+        get;
+        private set;
     }
-
-    private long lastSample;
-    private readonly Stopwatch frameClock = Stopwatch.StartNew();
-    private readonly StreamWindowViewModel viewModel;
-    private bool? restoreMic;
-    private bool audioReady;
-    private readonly string micDevice;
-    private readonly bool startMic;
-    private readonly bool passive;
-    private bool sleepRequested;
-
-    internal event Action? PresentationCompleted;
-
-    internal event Action<int>? ConnectionStage;
 
     internal Task Stopped => Task.WhenAll(videoStopped, remoteStopped);
 
@@ -186,7 +142,6 @@ public partial class StreamWindow : Window
         && videoPackets == null
         && localControl == null
         && localSession == null
-        && sessionLog == null
         && windowsVideo == null
         && windowsSurface == null
         && audio == null
@@ -203,14 +158,33 @@ public partial class StreamWindow : Window
     internal bool RemoteReady => psnSession?.DataReady == true;
     internal WindowsCodec? Codec => windowsVideo?.Codec;
     internal (uint Width, uint Height) Resolution => (videoWidth, videoHeight);
-    internal ulong Lost => LostFrames;
+    internal ulong Lost => lan?.Lost ?? 0;
 
-    internal StreamWindow(Profile profile, ConsoleEntry host, RemoteConsole? remote = null, bool autoRegister = false, VideoSettings? playbackOverride = null, bool includeAudio = true, int? udpBindings = null)
+    internal event Action? StreamConnected;
+
+    internal event Action? PowerChangeSent;
+
+    internal event Action? PresentationCompleted;
+
+    internal event Action<int>? ConnectionStage;
+
+    internal StreamWindow(
+        Profile profile,
+        ConsoleEntry host,
+        RemoteConsole? remote = null,
+        bool autoRegister = false,
+        VideoSettings? playbackOverride = null,
+        bool includeAudio = true,
+        int? udpBindings = null)
     {
         viewModel = new StreamWindowViewModel(FocusMenuOrScreen);
         DataContext = viewModel;
         InitializeComponent();
         streamProfile = profile;
+        this.host = host;
+        this.remote = remote;
+        this.autoRegister = autoRegister;
+        this.udpBindings = udpBindings;
         padSettings = DualSenseSettings.Read(profile);
         padTimer.Tick += (_, _) => PollPad();
         lossTimer.Tick += (_, _) =>
@@ -218,7 +192,7 @@ public partial class StreamWindow : Window
             if (HasSession && localControl != null)
                 SampleLoss(100 * localControl.Datagrams.Stats.LastLoss);
         };
-        var options = SessionOptions.Read(profile);
+        options = SessionOptions.Read(profile);
         micDevice = profile.Setting("audio_in_device", "");
         startMic = profile
             .Setting("start_mic_unmuted", "false")
@@ -237,32 +211,15 @@ public partial class StreamWindow : Window
         else
             ConfigurePointer(profile);
         Title = "ChikaiSharp · " + host.Name;
-        string windowType = profile.Setting("window_type", "Fullscreen");
+        bool startFullscreen = !passive && profile.Setting("window_type", "Windowed") == "Fullscreen";
         string context = (remote == null ? "local_" : "remote_") + (host.Ps5 ? "ps5" : "ps4");
-        var videoSettings = playbackOverride ?? VideoSettings.Read(profile, context);
-        if (passive)
-            windowType = "Windowed";
-        bool videoEnabled = !autoRegister && (disabledTracks & 2) == 0;
-        if (windowType is "Selected Resolution" or "Custom Resolution")
+        videoSettings = playbackOverride ?? VideoSettings.Read(profile, context);
+        SourceInitialized += (_, _) =>
         {
-            int height = int.Parse(videoSettings.Resolution.TrimEnd('p'));
-            Width =
-                windowType == "Selected Resolution"
-                    ? height * 16 / 9
-                    : profile.Number("custom_resolution_width", 1920, 1, 9999);
-            Height =
-                windowType == "Selected Resolution"
-                    ? height
-                    : profile.Number("custom_resolution_length", 1080, 1, 9999);
-        }
-        if (windowType == "Custom Resolution")
-        {
-            windowLimit = new(Width, Height);
-            MinWidth = Math.Min(MinWidth, Width);
-            MinHeight = Math.Min(MinHeight, Height);
-            MaxWidth = Width;
-            MaxHeight = Height;
-        }
+            StreamGeometry.SizeForVideo(this, ControlsBar);
+            if (startFullscreen)
+                ToggleFullscreen();
+        };
         showStats = SessionOptions.Flag(profile, "show_stream_stats", false);
         lossWarning = profile.Number("wifi_dropped_notif_percent", 3, 0, 100);
         if (SessionOptions.Flag(profile, "fullscreen_doubleclick", false))
@@ -274,9 +231,30 @@ public partial class StreamWindow : Window
                     e.Handled = true;
                 }
             };
-        if (windowType == "Adjust Manually")
-            StreamGeometry.Attach(this, () => profile, "stream_geometry");
-        ConfigureDisplay(profile, windowType);
+        ConfigureDisplay(profile);
+        ConfigureVolume(profile);
+        credentials = autoRegister
+            ? (Array.Empty<byte>(), Array.Empty<byte>(), "")
+            : profile.SessionKeys(host.Mac);
+        storedPin = credentials.Pin;
+
+        SourceInitialized += (_, _) =>
+            ((HwndSource)PresentationSource.FromVisual(this)).AddHook(PowerMessage);
+        PreviewKeyDown += HandleShortcut;
+        Closing += HandleClosing;
+        Loaded += (_, _) => connectionTask = ConnectAsync(false);
+        LocationChanged += (_, _) => LossPopup.IsOpen = false;
+        Deactivated += (_, _) =>
+        {
+            LossPopup.IsOpen = false;
+            if (!passive && HasSession && !ended)
+                SubmitPad(0);
+        };
+        Closed += HandleClosed;
+    }
+
+    private void ConfigureVolume(Profile profile)
+    {
         Volume.Value = profile.PlaybackVolume;
         Volume.Level.ValueChanged += (_, _) =>
         {
@@ -293,470 +271,557 @@ public partial class StreamWindow : Window
         };
         Volume.Level.PreviewMouseLeftButtonUp += (_, _) =>
             Dispatcher.InvokeAsync(() => Screen.Focus());
-        var credentials = autoRegister
-            ? (RegKey: Array.Empty<byte>(), Key: Array.Empty<byte>(), Pin: "")
-            : profile.SessionKeys(host.Mac);
-        storedPin = credentials.Pin;
-        var connectionTask = Task.CompletedTask;
-        bool suspended = false;
-        int powerGeneration = 0;
-        CancellationTokenSource? attempt = null;
-        SourceInitialized += (_, _) =>
-            ((HwndSource)PresentationSource.FromVisual(this)).AddHook(PowerMessage);
+    }
 
-        nint PowerMessage(nint window, int message, nint code, nint data, ref bool handled)
-        {
-            const int powerBroadcast = 0x0218,
-                suspend = 4,
-                resumeSuspend = 7,
-                resumeAutomatic = 18;
-            if (message != powerBroadcast || autoRegister || ended)
-                return 0;
-            if (code == suspend && (connected || !connectionTask.IsCompleted || suspended))
-            {
-                if (audioReady)
-                    restoreMic = viewModel.MicrophoneOn;
-                suspended = true;
-                powerGeneration++;
-                attempt?.Cancel();
-                if (
-                    HasSession
-                    && connected
-                    && profile.Setting("suspend_action", "nothing") == "sleep"
-                )
-                    Report(RequestSleep());
-                ReleaseSession();
-                connected = false;
-                viewModel.MicrophoneOn = audioReady = false;
-                viewModel.MicrophoneAvailable = false;
-                viewModel.Status = "电脑即将睡眠，恢复后重新连接。";
-            }
-            else if ((code == resumeSuspend || code == resumeAutomatic) && suspended)
-            {
-                suspended = false;
-                int generation = powerGeneration;
-                Dispatcher.InvokeAsync(async () =>
-                {
-                    await connectionTask;
-                    if (ended || suspended || generation != powerGeneration)
-                        return;
-                    connectionTask = ConnectAsync(true);
-                    await connectionTask;
-                });
-            }
+    private nint PowerMessage(nint window, int message, nint code, nint data, ref bool handled)
+    {
+        const int powerBroadcast = 0x0218,
+            suspend = 4,
+            resumeSuspend = 7,
+            resumeAutomatic = 18;
+        if (message != powerBroadcast || autoRegister || ended)
             return 0;
-        }
-        bool exitConfirmed = false;
-        PreviewKeyDown += (_, e) =>
+        if (code == suspend && (connected || !connectionTask.IsCompleted || suspended))
         {
-            var key = e.Key == Key.System ? e.SystemKey : e.Key;
-            if (
-                Keyboard.Modifiers != ModifierKeys.None
-                || key is not (Key.Escape or Key.F10 or Key.F11)
-            )
-                return;
-            e.Handled = true;
-            if (e.IsRepeat)
-                return;
-            if (key == Key.F10)
-            {
-                viewModel.ToggleMenuCommand.Execute(null);
-                return;
-            }
-            if (key == Key.F11)
-            {
-                Fullscreen_Click(this, e);
-                return;
-            }
-            if (!PrepareDisconnect(confirmExit: true) || !IsVisible)
-                return;
-            exitConfirmed = true;
-            try
-            {
-                Close();
-            }
-            finally
-            {
-                exitConfirmed = false;
-            }
-        };
-
-        bool PrepareDisconnect(bool confirmExit)
-        {
-            bool canSleep = connected && !ended && HasSession && !sleepRequested && !loginCancelled;
-            bool sleep = canSleep && options.Disconnect == "sleep";
-            if (canSleep && options.Disconnect == "ask")
-            {
-                var answer = Prompt.Show(this, "退出串流并让主机待机？\n选择“否”仅断开连接，选择“取消”继续串流。", "退出串流", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, confirmExit ? MessageBoxResult.Cancel : MessageBoxResult.No);
-                if (answer == MessageBoxResult.Cancel)
-                    return false;
-                sleep = answer == MessageBoxResult.Yes;
-            }
-            else if (confirmExit)
-            {
-                var answer = Prompt.Show(this, sleep ? "退出串流并让主机待机？" : "确定退出当前串流？", "退出串流", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
-                if (answer != MessageBoxResult.OK)
-                    return false;
-            }
-            if (sleep && !ended && HasSession)
-            {
-                int error = RequestSleep();
-                if (error != 0)
-                {
-                    Report(error);
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        Closing += (_, e) =>
-        {
-            if (pendingRemote == null)
-            {
-                if (!exitConfirmed)
-                    e.Cancel = !PrepareDisconnect(confirmExit: false);
-                return;
-            }
-            e.Cancel = true;
-            if (cancelRequested)
-                return;
-            cancelRequested = true;
-            viewModel.Status = "正在取消 PSN 连接…";
+            if (audioReady)
+                restoreMic = viewModel.MicrophoneOn;
+            suspended = true;
+            powerGeneration++;
             attempt?.Cancel();
-        };
-        Loaded += (_, _) => connectionTask = ConnectAsync(false);
-        async Task ConnectAsync(bool resuming)
+            if (
+                HasSession
+                && connected
+                && streamProfile.Setting("suspend_action", "nothing") == "sleep"
+            )
+                RequestSleep();
+            ReleaseSession();
+            connected = false;
+            viewModel.MicrophoneOn = audioReady = false;
+            viewModel.MicrophoneAvailable = false;
+            viewModel.Status = "电脑即将睡眠，恢复后重新连接。";
+        }
+        else if ((code == resumeSuspend || code == resumeAutomatic) && suspended)
         {
-            using var current = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            attempt = current;
-            var cancel = current.Token;
-            waitForRelease =
-                resuming
-                || (
-                    remote == null
-                    && lastLocalClose is { } recent
-                    && recent.Mac.Equals(host.Mac, StringComparison.OrdinalIgnoreCase)
-                    && Stopwatch.GetElapsedTime(recent.Timestamp) < TimeSpan.FromSeconds(10)
-                );
-            try
+            suspended = false;
+            int generation = powerGeneration;
+            Dispatcher.InvokeAsync(async () =>
             {
-                var target = resuming ? host with
-                {
-                    Power = HostPower.Unknown
-                } : host;
-                var power =
-                    remote == null
-                        ? await LocalWake.PrepareAsync(target, credentials.RegKey, text => viewModel.Status = text, cancel, () => PowerChangeSent?.Invoke())
-                        : HostPower.Unknown;
-                cancel.ThrowIfCancellationRequested();
-                viewModel.Status = "正在连接…";
-                var settings = videoSettings;
-                string outputDevice = profile.AudioOutputDevice;
-                var account = new byte[8];
-                LocalSessionRequest? remoteRequest = null;
-                var regKey = credentials.RegKey;
-                var sessionKey = credentials.Key;
-                if (remote != null)
-                {
-                    await remoteStopped.WaitAsync(cancel);
-                    if (
-                        !Convert.TryFromBase64String(profile.Setting("psn_account_id", ""), account, out int size)
-                        || size != 8
-                    )
-                        throw new FormatException("PSN Account ID 无效，请重新登录。");
-                    viewModel.Status = "正在通过 PSN 建立连接…";
-                    string token = passive
-                        ? profile.Setting("psn_auth_token", "")
-                        : await PsnLogin.ConnectionToken(this, profile, resuming, cancel);
-                    cancel.ThrowIfCancellationRequested();
-                    if (token.Length == 0)
-                    {
-                        viewModel.Status = "已取消 PSN 登录。";
-                        return;
-                    }
-                    if (Convert.ToBase64String(account) != profile.Setting("psn_account_id", ""))
-                        throw new InvalidOperationException("PSN 账号已更换，请返回主机列表重新选择目标主机。");
-                    int bindings = udpBindings ?? Psn.BindingCount(profile);
-                    pendingRemote = new PsnSession(token, bindings);
-                    var connecting = pendingRemote;
-                    string[] stages =
-                    [
-                        "正在探测网络…",
+                await connectionTask;
+                if (ended || suspended || generation != powerGeneration)
+                    return;
+                connectionTask = ConnectAsync(true);
+                await connectionTask;
+            });
+        }
+        return 0;
+    }
+
+    private void HandleShortcut(object sender, KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (Keyboard.Modifiers != ModifierKeys.None || key is not (Key.Escape or Key.F10 or Key.F11))
+            return;
+
+        e.Handled = true;
+
+        if (e.IsRepeat)
+            return;
+
+        if (key == Key.F10)
+        {
+            viewModel.ToggleMenuCommand.Execute(null);
+            return;
+        }
+
+        if (key == Key.F11)
+        {
+            Fullscreen_Click(this, e);
+            return;
+        }
+
+        if (!PrepareDisconnect(confirmExit: true) || !IsVisible)
+            return;
+
+        exitConfirmed = true;
+        try
+        {
+            Close();
+        }
+        finally
+        {
+            exitConfirmed = false;
+        }
+    }
+
+    private bool PrepareDisconnect(bool confirmExit)
+    {
+        if (sleepRequested && !ended && HasSession)
+            return false;
+
+        bool canSleep = connected && !ended && HasSession && !loginCancelled;
+        bool sleep = canSleep && options.Disconnect == "sleep";
+        if (canSleep && options.Disconnect == "ask")
+        {
+            var answer = Prompt.Show(
+                this,
+                "退出串流并让主机待机？\n选择“否”仅断开连接，选择“取消”继续串流。",
+                "退出串流",
+                MessageBoxButton.YesNoCancel,
+                MessageBoxImage.Question,
+                confirmExit ? MessageBoxResult.Cancel : MessageBoxResult.No);
+            if (answer == MessageBoxResult.Cancel)
+                return false;
+            sleep = answer == MessageBoxResult.Yes;
+        }
+        else if (confirmExit)
+        {
+            var answer = Prompt.Show(
+                this,
+                sleep ? "退出串流并让主机待机？" : "确定退出当前串流？",
+                "退出串流",
+                MessageBoxButton.OKCancel,
+                MessageBoxImage.Question,
+                MessageBoxResult.Cancel);
+            if (answer != MessageBoxResult.OK)
+                return false;
+        }
+        if (sleep && !ended && HasSession)
+        {
+            RequestSleep();
+            return false;
+        }
+        return true;
+    }
+
+    private void RequestSleep()
+    {
+        if (sleepRequested || ended || !HasSession)
+            return;
+
+        int error = lan?.Command(LanControl.UiCommand.Standby) ?? -1;
+        if (error != 0)
+        {
+            Report(error);
+            return;
+        }
+
+        sleepRequested = true;
+        viewModel.Status = "已请求待机，正在等待主机断开连接…";
+        viewModel.UseAutomaticMenu();
+        viewModel.UpdateMenu(true);
+        PowerChangeSent?.Invoke();
+    }
+
+    private void HandleClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (pendingRemote == null)
+        {
+            if (!exitConfirmed)
+                e.Cancel = !PrepareDisconnect(confirmExit: false);
+            return;
+        }
+        e.Cancel = true;
+        if (cancelRequested)
+            return;
+        cancelRequested = true;
+        viewModel.Status = "正在取消 PSN 连接…";
+        attempt?.Cancel();
+    }
+
+    private void HandleClosed(object? sender, EventArgs e)
+    {
+        bool hadSession = connected || HasSession;
+        ended = true;
+        lifetime.Cancel();
+        lifetime.Dispose();
+        ReleaseSession();
+        if (hadSession)
+            lastClose = (host.Mac, Stopwatch.GetTimestamp(), Stopped);
+    }
+
+    private void WaitingForRelease()
+    {
+        waitForRelease = true;
+        viewModel.Status = "正在等待主机释放上一次远程游玩会话…";
+    }
+
+    private async Task<HostPower> PrepareHostAsync(bool resuming, CancellationToken cancel)
+    {
+        if (lastClose is { } recent
+            && recent.Mac.Equals(host.Mac, StringComparison.OrdinalIgnoreCase)
+            && (!recent.Stopped.IsCompleted
+                || Stopwatch.GetElapsedTime(recent.Timestamp) < TimeSpan.FromSeconds(20)))
+        {
+            WaitingForRelease();
+            await recent.Stopped.WaitAsync(TimeSpan.FromSeconds(20), cancel);
+            var remaining = TimeSpan.FromSeconds(1) - Stopwatch.GetElapsedTime(recent.Timestamp);
+            if (remaining > TimeSpan.Zero)
+                await Task.Delay(remaining, cancel);
+        }
+        if (remote != null)
+            return HostPower.Unknown;
+
+        var target = resuming ? host with
+        {
+            Power = HostPower.Unknown
+        } : host;
+        return await LocalWake.PrepareAsync(
+            target,
+            credentials.RegKey,
+            text => viewModel.Status = text,
+            cancel,
+            () => PowerChangeSent?.Invoke());
+    }
+
+    private async Task ConnectRemoteAsync(RemoteConsole device, string outputDevice, bool resuming, CancellationToken cancel)
+    {
+        var profile = streamProfile;
+        var account = new byte[8];
+        await remoteStopped.WaitAsync(cancel);
+        if (
+            !Convert.TryFromBase64String(profile.Setting("psn_account_id", ""), account, out int size)
+            || size != 8
+        )
+            throw new FormatException("PSN Account ID 无效，请重新登录。");
+        viewModel.Status = "正在通过 PSN 建立连接…";
+        string token = passive
+            ? profile.Setting("psn_auth_token", "")
+            : await PsnLogin.ConnectionToken(this, profile, resuming, cancel);
+        cancel.ThrowIfCancellationRequested();
+        if (token.Length == 0)
+        {
+            viewModel.Status = "已取消 PSN 登录。";
+            return;
+        }
+        if (Convert.ToBase64String(account) != profile.Setting("psn_account_id", ""))
+            throw new InvalidOperationException("PSN 账号已更换，请返回主机列表重新选择目标主机。");
+        int bindings = udpBindings ?? Psn.BindingCount(profile);
+        pendingRemote = new PsnSession(token, bindings);
+        var connecting = pendingRemote;
+        string[] stages =
+        [
+            "正在探测网络…",
                         "正在创建 PSN 会话…",
                         "正在联系主机…",
                         "正在建立控制连接…",
                         "PSN 未能启动目标主机的远程游玩服务。",
                         "已联系 PSN，但当前网络无法连通主机。",
                     ];
-                    void Progress(int stage)
-                    {
-                        if ((uint)stage >= stages.Length)
-                            throw new InvalidOperationException("PSN 连接阶段无效。");
-                        Dispatcher.BeginInvoke(() =>
-                        {
-                            if (
-                                pendingRemote == connecting
-                                && !cancelRequested
-                                && !cancel.IsCancellationRequested
-                            )
-                            {
-                                viewModel.Status = stages[stage];
-                                ConnectionStage?.Invoke(stage);
-                            }
-                        });
-                    }
-                    var registration = await connecting.ConnectAsync(remote.Uid, host.Ps5, account, host.Mac, Progress, cancel);
-                    cancel.ThrowIfCancellationRequested();
-                    if (Convert.ToBase64String(account) != profile.Setting("psn_account_id", ""))
-                        throw new InvalidOperationException("PSN 账号已更换，请重新选择主机。");
-                    if (autoRegister)
-                    {
-                        string mac = Convert.ToHexString(registration.Mac);
-                        if (!profile.Consoles([]).Any(h => h.Registered && h.Mac == mac))
-                            profile.StoreRegistration("", registration, "");
-                        viewModel.Status =
-                            "已注册 "
-                            + RegistrationData.Text(registration.Name)
-                            + "。关闭此窗口后可从 PSN 远程连接。";
-                        return;
-                    }
-                    // Remote registration keys are scoped to this session. Never overwrite the LAN pair.
-                    regKey = registration.RegKey;
-                    sessionKey = registration.Key;
-                    viewModel.Status = "正在协商 PSN 远程会话…";
-                    remoteRequest = await connecting.OpenAsync(regKey, cancel);
-                    cancel.ThrowIfCancellationRequested();
-                }
-                var warmup = remote == null ? Stopwatch.StartNew() : null;
-                async Task<bool> RetryAsync(string transientError)
-                {
-                    cancel.ThrowIfCancellationRequested();
-                    if (
-                        warmup!.Elapsed
-                        >= TimeSpan.FromSeconds(power == HostPower.Unknown ? 35 : 20)
-                    )
-                    {
-                        viewModel.Status = power switch
-                        {
-                            HostPower.Unknown =>
-                                "手动地址未回应电源查询，发送唤醒后仍无法连接。请检查主机的待机联网、网络唔醒设置及地址是否仍然有效。",
-                            HostPower.Standby => "主机已上线，但远程游玩服务尚未就绪。",
-                            _ => "主机在线，但远程游玩服务未接受连接 · " + transientError,
-                        };
-                        return false;
-                    }
-                    if (waitForRelease && power == HostPower.Ready)
-                        viewModel.Status = "正在等待主机释放上一次远程游玩会话…";
-                    else if (power == HostPower.Unknown)
-                    {
-                        LocalWake.Send(host, credentials.RegKey);
-                        PowerChangeSent?.Invoke();
-                        viewModel.Status =
-                            "主机未回应电源查询，已向配对地址发送唤醒，正在等待远程游玩服务…";
-                    }
-                    else
-                        viewModel.Status =
-                            power == HostPower.Standby
-                                ? "主机已上线，正在等待远程游玩服务…"
-                                : "正在重试本地串流连接…";
-                    await Task.Delay(1000, cancel);
-                    return true;
-                }
-                while (true)
-                {
-                    cancel.ThrowIfCancellationRequested();
-                    LocalSessionRequest? local = remoteRequest;
-                    if (warmup != null)
-                    {
-                        try
-                        {
-                            local = await LocalSessionRequest.OpenAsync(host.Address, host.Ps5, credentials.RegKey, cancel);
-                            cancel.ThrowIfCancellationRequested();
-                        }
-                        catch (Exception ex)
-                            when (ex
-                                    is System.Net.Sockets.SocketException
-                                        or System.IO.IOException
-                                        or TimeoutException
-                                || (waitForRelease && ex is SessionBusyException)
-                            )
-                        {
-                            if (!await RetryAsync(ex.Message))
-                                break;
-                            continue;
-                        }
-                    }
-                    startup =
-                        warmup != null
-                            ? new(TaskCreationOptions.RunContinuationsAsynchronously)
-                            : null;
-                    int generation = ++sessionGeneration;
-                    if (videoEnabled)
-                    {
-                        await videoStopped;
-                        cancel.ThrowIfCancellationRequested();
-                        StartWindowsVideo(generation, settings.FPS, SessionOptions.Flag(profile, "vsync", false));
-                    }
-                    if (local == null)
-                        throw new InvalidOperationException("未收到会话应答。");
-                    storedPin = credentials.Pin;
-                    sessionLog = new SessionLog(passive ? System.IO.Path.Combine(AppContext.BaseDirectory, "logs") : SessionLog.Folder, passive || SessionOptions.Flag(profile, "log_sanitize", true));
-                    videoPackets = new VideoPacketReceiver();
-                    localControl = new LocalControl(local.Address)
-                    {
-                        PromptPin = retry =>
-                            Dispatcher.BeginInvoke(() =>
-                            {
-                                if (generation == sessionGeneration)
-                                    Event(2, retry ? "incorrect" : null);
-                            }),
-                    };
-                    void DeviceError(string message)
-                    {
-                        if (Interlocked.Increment(ref deviceFailures) != 1)
-                            return;
-                        Dispatcher.BeginInvoke(() =>
-                        {
-                            if (generation == sessionGeneration)
-                                viewModel.Status = "音频或手柄 · " + message;
-                        });
-                    }
-                    deviceFailures = 0;
-                    microphonePackets = new MicrophonePackets(host.Ps5, (packet, length) => lan?.Microphone(packet, length) ?? -1);
-                    float gain = Volume.Value / 128f;
-                    if (passive)
-                    {
-                        gain = 0;
-                        outputDevice = "";
-                    }
-                    else
-                    {
-                        pad = new WindowsPad(host.Ps5, DeviceError);
-                        pad.Gains(padSettings.HapticGain, padSettings.RumbleGain);
-                    }
-                    audio = new WindowsAudio(outputDevice, profile.Number("audio_buffer_size", 9600, 1920, 19200), SessionOptions.Flag(profile, "enable_speech_processing", false), profile.Number("noise_suppress_level", 6, 0, 60), profile.Number("echo_suppress_level", 30, 0, 60), microphonePackets.Push, DeviceError);
-                    audio.Volume(gain);
-                    soundUnits = new AudioUnits(false, audio.Packet);
-                    hapticUnits = new AudioUnits(true, unit => pad?.Event(3, unit));
-                    int codec = settings.Codec switch
-                    {
-                        "h265_hdr" => 2,
-                        "h265" => 1,
-                        _ => 0,
-                    };
-                    int resolution =
-                        Array.IndexOf(VideoSettings.Resolutions, settings.Resolution) + 1;
-                    void Notify(int kind, string? detail) =>
-                        Dispatcher.BeginInvoke(() =>
-                        {
-                            if (generation != sessionGeneration)
-                                return;
-                            sessionLog?.Write(kind is 3 or 5 ? 1 : 4, $"{(remote == null ? "LAN" : "PSN")} event {kind}");
-                            Event(kind, detail);
-                        });
-                    pendingRemote?.Attach(localControl);
-                    var ctrl = new LanControl(localControl, local.Target, local.Nonce, regKey, sessionKey, Notify)
-                    {
-                        Codec = codec,
-                    };
-                    lan = new LanStream(localControl, ctrl, host.Ps5, resolution, settings.FPS, settings.Rate, options.RequestIdr, videoPackets, windowsVideo?.Callback, ManagedDevice, Notify, pendingRemote);
-                    psnSession = pendingRemote;
-                    pendingRemote = null;
-                    localSession = new LocalSession(lan.Invoke, localControl, host.Ps5, options.Loss);
-                    if (!passive)
-                        padTimer.Start();
-                    CompositionTarget.Rendering += Render;
-                    Screen.Focus();
-                    if (startup == null)
-                        break;
-                    string? transientError = await startup.Task.WaitAsync(cancel);
-                    startup = null;
-                    if (transientError == null)
-                        break;
-                    ReleaseSession();
-                    if (!await RetryAsync(transientError))
-                        break;
-                }
-            }
-            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        void Progress(int stage)
+        {
+            if ((uint)stage >= stages.Length)
+                throw new InvalidOperationException("PSN 连接阶段无效。");
+            Dispatcher.BeginInvoke(() =>
             {
-                // The stream window was closed while waiting for power or service readiness.
+                if (
+                    pendingRemote == connecting
+                    && !cancelRequested
+                    && !cancel.IsCancellationRequested
+                )
+                {
+                    viewModel.Status = stages[stage];
+                    ConnectionStage?.Invoke(stage);
+                }
+            });
+        }
+        var registration = await connecting.ConnectAsync(
+            device.Uid,
+            host.Ps5,
+            account,
+            host.Mac,
+            Progress,
+            cancel);
+        cancel.ThrowIfCancellationRequested();
+        if (Convert.ToBase64String(account) != profile.Setting("psn_account_id", ""))
+            throw new InvalidOperationException("PSN 账号已更换，请重新选择主机。");
+        if (autoRegister)
+        {
+            string mac = Convert.ToHexString(registration.Mac);
+            if (!profile.Consoles([]).Any(h => h.Registered && h.Mac == mac))
+                profile.StoreRegistration("", registration);
+            viewModel.Status =
+                "已注册 "
+                + registration.Name
+                + "。关闭此窗口后可从 PSN 远程连接。";
+            return;
+        }
+        // Remote registration keys are scoped to this session. Never overwrite the LAN pair.
+        viewModel.Status = "正在协商 PSN 远程会话…";
+        var request = await connecting.OpenAsync(registration.RegKey, cancel, WaitingForRelease);
+        cancel.ThrowIfCancellationRequested();
+        startup = null;
+        await StartSessionAsync(request, registration.RegKey, registration.Key, outputDevice, cancel);
+    }
+
+    private async Task ConnectLocalAsync(HostPower power, string outputDevice, CancellationToken cancel)
+    {
+        var warmup = Stopwatch.StartNew();
+
+        async Task<bool> RetryAsync(string transientError)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (
+                warmup.Elapsed
+                >= TimeSpan.FromSeconds(power == HostPower.Unknown ? 35 : 20)
+            )
+            {
+                viewModel.Status = power switch
+                {
+                    HostPower.Unknown => "手动地址未回应电源查询，发送唤醒后仍无法连接。请检查主机的待机联网、网络唔醒设置及地址是否仍然有效。",
+                    HostPower.Standby => "主机已上线，但远程游玩服务尚未就绪。",
+                    _ => "主机在线，但远程游玩服务未接受连接 · " + transientError,
+                };
+                return false;
+            }
+            if (waitForRelease && power == HostPower.Ready)
+                WaitingForRelease();
+            else if (power == HostPower.Unknown)
+            {
+                LocalWake.Send(host, credentials.RegKey);
+                PowerChangeSent?.Invoke();
+                viewModel.Status = "主机未回应电源查询，已向配对地址发送唤醒，正在等待远程游玩服务…";
+            }
+            else
+                viewModel.Status = power == HostPower.Standby
+                    ? "主机已上线，正在等待远程游玩服务…"
+                    : "正在重试本地串流连接…";
+            await Task.Delay(1000, cancel);
+            return true;
+        }
+        while (true)
+        {
+            cancel.ThrowIfCancellationRequested();
+            LocalSessionRequest local;
+            try
+            {
+                local = await LocalSessionRequest.OpenWhenAvailableAsync(
+                    host.Address,
+                    host.Ps5,
+                    credentials.RegKey,
+                    cancel,
+                    WaitingForRelease);
+                cancel.ThrowIfCancellationRequested();
             }
             catch (Exception ex)
                 when (ex
-                        is System.Net.Http.HttpRequestException
-                            or System.Net.WebSockets.WebSocketException
-                            or System.Net.Sockets.SocketException
+                        is System.Net.Sockets.SocketException
                             or System.IO.IOException
-                            or System.IO.InvalidDataException
-                            or FormatException
-                            or InvalidOperationException
                             or TimeoutException
-                            or OperationCanceledException
-                            or System.Security.Cryptography.CryptographicException
-                            or System.Text.Json.JsonException
-                            or ArgumentException
-                            or UnauthorizedAccessException
-                            or COMException
-                            or NotSupportedException
-                            or KeyNotFoundException
-                            or IndexOutOfRangeException
-                            or OverflowException
-                            or PsnAuthorizationExpiredException
                 )
             {
-                if (HasSession)
-                    ReleaseSession();
-                if (passive)
-                    _ = Dispatcher.BeginInvoke(Close);
-                viewModel.Status =
-                    remote == null ? ex.Message
-                    : ex is TimeoutException or OperationCanceledException ? "PSN 连接超时。"
-                    : $"PSN 连接失败 · {ex.GetType().Name}";
+                if (!await RetryAsync(ex.Message))
+                    break;
+                continue;
             }
-            finally
-            {
-                if (!HasSession)
-                {
-                    audio?.Dispose();
-                    audio = null;
-                    pad?.Dispose();
-                    pad = null;
-                    localControl?.Dispose();
-                    localControl = null;
-                    StopWindowsVideo();
-                    videoPackets = null;
-                    sessionLog?.Dispose();
-                    sessionLog = null;
-                }
-                attempt = null;
-                if (pendingRemote != null)
-                {
-                    await pendingRemote.DisposeAsync();
-                    pendingRemote = null;
-                }
-                if (cancelRequested)
-                    Close();
-            }
-        }
-        LocationChanged += (_, _) => LossPopup.IsOpen = false;
-        Deactivated += (_, _) =>
-        {
-            LossPopup.IsOpen = false;
-            if (!passive && HasSession && !ended)
-                SubmitPad(0);
-        };
-        Closed += (_, _) =>
-        {
-            bool wasLocal = remote == null && connected && HasSession && !sleepRequested;
-            ended = true;
-            lifetime.Cancel();
-            lifetime.Dispose();
+            startup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await StartSessionAsync(local, credentials.RegKey, credentials.Key, outputDevice, cancel);
+            string? transientError = await startup.Task.WaitAsync(cancel);
+            startup = null;
+            if (transientError == null)
+                break;
             ReleaseSession();
-            if (wasLocal)
-                lastLocalClose = (host.Mac, Stopwatch.GetTimestamp());
+            if (!await RetryAsync(transientError))
+                break;
+        }
+    }
+
+    private async Task StartSessionAsync(LocalSessionRequest local, byte[] regKey, byte[] sessionKey, string outputDevice, CancellationToken cancel)
+    {
+        var settings = videoSettings;
+        int generation = ++sessionGeneration;
+        if (!autoRegister && (disabledTracks & 2) == 0)
+        {
+            await videoStopped;
+            cancel.ThrowIfCancellationRequested();
+            StartWindowsVideo(
+                generation,
+                settings.FPS,
+                SessionOptions.Flag(streamProfile, "vsync", false));
+        }
+        storedPin = credentials.Pin;
+        videoPackets = new VideoPacketReceiver();
+        localControl = new LocalControl(local.Address)
+        {
+            PromptPin = retry =>
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (generation == sessionGeneration)
+                        HandleSessionEvent(2, retry ? "incorrect" : null);
+                }),
         };
+        StartDevices(generation, outputDevice);
+        int codec = settings.Codec switch
+        {
+            "h265_hdr" => 2,
+            "h265" => 1,
+            _ => 0,
+        };
+        int resolution =
+            Array.IndexOf(VideoSettings.Resolutions, settings.Resolution) + 1;
+        void Notify(int kind, string? detail) =>
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (generation != sessionGeneration)
+                    return;
+                if (kind == 3 && waitForRelease && !connected && startup != null)
+                    kind = 5;
+                HandleSessionEvent(kind, detail);
+            });
+        pendingRemote?.Attach(localControl);
+        var ctrl = new LanControl(localControl, local.Target, local.Nonce, regKey, sessionKey, Notify)
+        {
+            Codec = codec,
+        };
+        lan = new LanStream(
+            localControl,
+            ctrl,
+            host.Ps5,
+            resolution,
+            settings.FPS,
+            settings.Rate,
+            options.RequestIdr,
+            videoPackets,
+            windowsVideo?.Callback,
+            ManagedDevice,
+            Notify,
+            pendingRemote);
+        psnSession = pendingRemote;
+        pendingRemote = null;
+        localSession = new LocalSession(lan.Invoke, localControl, host.Ps5, options.Loss);
+        if (!passive)
+            padTimer.Start();
+        CompositionTarget.Rendering += Render;
+        Screen.Focus();
+    }
+
+    private void StartDevices(int generation, string outputDevice)
+    {
+        void DeviceError(string message)
+        {
+            if (Interlocked.Increment(ref deviceFailures) != 1)
+                return;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (generation == sessionGeneration)
+                    viewModel.Status = "音频或手柄 · " + message;
+            });
+        }
+
+        deviceFailures = 0;
+        microphonePackets = new MicrophonePackets(
+            host.Ps5,
+            (packet, length) => lan?.Microphone(packet, length) ?? -1);
+        if (!passive)
+        {
+            pad = new WindowsPad(host.Ps5, DeviceError);
+            pad.Gains(padSettings.HapticGain, padSettings.RumbleGain);
+        }
+
+        audio = new WindowsAudio(
+            passive ? "" : outputDevice,
+            streamProfile.Number("audio_buffer_size", 9600, 1920, 19200),
+            SessionOptions.Flag(streamProfile, "enable_speech_processing", false),
+            streamProfile.Number("noise_suppress_level", 6, 0, 60),
+            streamProfile.Number("echo_suppress_level", 30, 0, 60),
+            microphonePackets.Push,
+            DeviceError);
+        audio.Volume(passive ? 0 : Volume.Value / 128f);
+        soundUnits = new AudioUnits(false, audio.Packet);
+        hapticUnits = new AudioUnits(true, unit => pad?.Event(3, unit));
+    }
+
+    private async Task ConnectAsync(bool resuming)
+    {
+        using var current = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        attempt = current;
+        var cancel = current.Token;
+        waitForRelease = resuming;
+        try
+        {
+            var power = await PrepareHostAsync(resuming, cancel);
+            cancel.ThrowIfCancellationRequested();
+            viewModel.Status = "正在连接…";
+            string outputDevice = streamProfile.AudioOutputDevice;
+            if (remote == null)
+                await ConnectLocalAsync(power, outputDevice, cancel);
+            else
+                await ConnectRemoteAsync(remote, outputDevice, resuming, cancel);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            // The stream window was closed while waiting for power or service readiness.
+        }
+        catch (SessionBusyException)
+        {
+            viewModel.Status = "等待会话释放超时，主机的远程游玩仍在使用中。";
+            if (passive)
+                _ = Dispatcher.BeginInvoke(Close);
+        }
+        catch (Exception ex)
+            when (ex
+                    is System.Net.Http.HttpRequestException
+                        or System.Net.WebSockets.WebSocketException
+                        or System.Net.Sockets.SocketException
+                        or System.IO.IOException
+                        or System.IO.InvalidDataException
+                        or FormatException
+                        or InvalidOperationException
+                        or TimeoutException
+                        or OperationCanceledException
+                        or System.Security.Cryptography.CryptographicException
+                        or System.Text.Json.JsonException
+                        or ArgumentException
+                        or UnauthorizedAccessException
+                        or COMException
+                        or NotSupportedException
+                        or KeyNotFoundException
+                        or IndexOutOfRangeException
+                        or OverflowException
+                        or PsnAuthorizationExpiredException
+            )
+        {
+            if (HasSession)
+                ReleaseSession();
+            if (passive)
+                _ = Dispatcher.BeginInvoke(Close);
+            viewModel.Status =
+                remote == null ? ex.Message
+                : ex is TimeoutException or OperationCanceledException ? "PSN 连接超时。"
+                : $"PSN 连接失败 · {ex.GetType().Name}";
+        }
+        finally
+        {
+            if (!HasSession)
+            {
+                audio?.Dispose();
+                audio = null;
+                pad?.Dispose();
+                pad = null;
+                localControl?.Dispose();
+                localControl = null;
+                StopWindowsVideo();
+                videoPackets = null;
+            }
+            attempt = null;
+            if (pendingRemote != null)
+            {
+                await pendingRemote.DisposeAsync();
+                pendingRemote = null;
+            }
+            if (cancelRequested)
+                Close();
+        }
+    }
+
+    private void FramePresented()
+    {
+        framesPresented++;
+        PresentationCompleted?.Invoke();
+        if (firstFramePresented)
+            return;
+        firstFramePresented = true;
+        if (viewModel.Status == WaitingForVideo)
+            viewModel.Status = ConnectedStatus;
     }
 
     private void StartWindowsVideo(int generation, int fps, bool sync)
@@ -775,12 +840,19 @@ public partial class StreamWindow : Window
                 if (!ended && generation == sessionGeneration && windowsVideo != null)
                     action();
             });
-        windowsVideo = new WindowsVideoSession(windowsSurface.Handle, (uint)fps, sync, (width, height) => Post(() =>
-        {
-            videoWidth = width;
-            videoHeight = height;
-            LayoutPicture();
-        }), () => Post(FramePresented), message => Post(() => Event(3, message)));
+
+        windowsVideo = new WindowsVideoSession(
+            windowsSurface.Handle,
+            (uint)fps,
+            sync,
+            (width, height) => Post(() =>
+            {
+                videoWidth = width;
+                videoHeight = height;
+                LayoutPicture();
+            }),
+            () => Post(FramePresented),
+            message => Post(() => HandleSessionEvent(3, message)));
     }
 
     private void StopWindowsVideo()
@@ -812,6 +884,7 @@ public partial class StreamWindow : Window
 
     private void ReleaseSession()
     {
+        sleepRequested = false;
         lossTimer.Stop();
         lossSamples.Clear();
         averageLoss = 0;
@@ -847,11 +920,9 @@ public partial class StreamWindow : Window
         }
         videoPackets = null;
         StopWindowsVideo();
-        sessionLog?.Dispose();
-        sessionLog = null;
     }
 
-    private void Event(int kind, string? detail)
+    private void HandleSessionEvent(int kind, string? detail)
     {
         if (ended || !HasSession)
             return;
@@ -933,7 +1004,9 @@ public partial class StreamWindow : Window
                     }
                 }
                 if (HasSession && !ended)
-                    Report(lan?.Command(LanControl.UiCommand.LoginPin, System.Text.Encoding.ASCII.GetBytes(pin)) ?? -1);
+                    Report(lan?.Command(
+                        LanControl.UiCommand.LoginPin,
+                        System.Text.Encoding.ASCII.GetBytes(pin)) ?? -1);
                 break;
 
             case 10:
@@ -1036,7 +1109,9 @@ public partial class StreamWindow : Window
             return;
         }
         viewModel.PacketLoss = $"网络丢包 {loss:F1}%";
-        LossPopup.HorizontalOffset = Math.Max(0, Viewport.ActualWidth - ((FrameworkElement)LossPopup.Child).Width - 12);
+        LossPopup.HorizontalOffset = Math.Max(
+            0,
+            Viewport.ActualWidth - ((FrameworkElement)LossPopup.Child).Width - 12);
         LossPopup.IsOpen = true;
     }
 
@@ -1051,26 +1126,23 @@ public partial class StreamWindow : Window
             viewModel.Statistics =
                 showStats && windowsVideo != null
                     ? $"{fps} · Windows {windowsVideo.CodecName} · {Bitrate:F1} Mbps · 丢包 {averageLoss:F1}%"
-                        + $" · 丢失 {LostFrames} 帧 · 解码队列 {windowsVideo.Pending} 帧"
+                        + $" · 丢失 {Lost} 帧 · 解码队列 {windowsVideo.Pending} 帧"
                     : fps;
             lastSample = framesPresented;
             frameClock.Restart();
         }
     }
 
-    private void ConfigureDisplay(Profile profile, string windowType)
+    private void ConfigureDisplay(Profile profile)
     {
         var culture = CultureInfo.InvariantCulture;
-        bool valid = double.TryParse(profile.Setting("zoom_factor", "-1"), NumberStyles.Float, culture, out double value);
+        bool valid = double.TryParse(
+            profile.Setting("zoom_factor", "-1"),
+            NumberStyles.Float,
+            culture,
+            out double value);
         ZoomSlider.Value = valid && double.IsFinite(value) ? Math.Clamp(value, -1, 4) : -1;
-        ModeBox.SelectedIndex = (int)(
-            windowType switch
-            {
-                "Zoom" => PictureMode.Zoom,
-                "Stretch" => PictureMode.Stretch,
-                _ => PictureMode.Fit,
-            }
-        );
+        ModeBox.SelectedIndex = (int)PictureMode.Fit;
 
         void DisplayChanged()
         {
@@ -1098,8 +1170,6 @@ public partial class StreamWindow : Window
         Viewport.MouseLeftButtonDown += (_, _) => Screen.Focus();
         DpiChanged += (_, _) => Dispatcher.InvokeAsync(LayoutPicture);
         DisplayChanged();
-        if (windowType is "Fullscreen" or "Zoom" or "Stretch")
-            ToggleFullscreen();
     }
 
     private void LayoutPicture()
@@ -1127,11 +1197,22 @@ public partial class StreamWindow : Window
                 : Math.Pow(2, ZoomSlider.Value);
             pictureWidth = sourceWidth * scale;
             pictureHeight = sourceHeight * scale;
+            // A 16:9 height rounded to a whole pixel can leave a subpixel gap on either axis.
+            if (Mode == PictureMode.Fit
+                && Math.Abs(pictureWidth - width) * dpi.DpiScaleX < 1
+                && Math.Abs(pictureHeight - height) * dpi.DpiScaleY < 1)
+            {
+                pictureWidth = width;
+                pictureHeight = height;
+            }
         }
         // A child HWND cannot be clipped by the WPF canvas; crop in video coordinates.
         int x = (int)(pixelsX * Math.Max(0, 1 - width / pictureWidth) / 2) & ~1;
         int y = (int)(pixelsY * Math.Max(0, 1 - height / pictureHeight) / 2) & ~1;
-        windowsVideo.SetCrop(videoWidth, videoHeight, new Vortice.RawRect(x, y, (int)pixelsX - x, (int)pixelsY - y));
+        windowsVideo.SetCrop(
+            videoWidth,
+            videoHeight,
+            new Vortice.RawRect(x, y, (int)pixelsX - x, (int)pixelsY - y));
         windowsSurface.Width = Math.Min(width, pictureWidth);
         windowsSurface.Height = Math.Min(height, pictureHeight);
         Canvas.SetLeft(windowsSurface, (width - windowsSurface.Width) / 2);
@@ -1210,14 +1291,11 @@ public partial class StreamWindow : Window
         if (
             HasSession
             && !ended
+            && !sleepRequested
             && Prompt.Show(this, "让主机进入待机模式？", "主机待机", MessageBoxButton.YesNo)
                 == MessageBoxResult.Yes
         )
-        {
-            int error = RequestSleep();
-            sleepRequested = error == 0;
-            Report(error);
-        }
+            RequestSleep();
     }
 
     private void Disconnect_Click(object sender, RoutedEventArgs e) => Close();
@@ -1232,26 +1310,49 @@ public partial class StreamWindow : Window
     {
         if (WindowStyle == WindowStyle.None)
         {
+            WindowState = WindowState.Normal;
             WindowStyle = WindowStyle.SingleBorderWindow;
+            ResizeMode = ResizeMode.CanResize;
             WindowState = previousWindowState;
-            MaxWidth = windowLimit.Width;
-            MaxHeight = windowLimit.Height;
         }
         else
         {
             previousWindowState = WindowState;
-            MaxWidth = MaxHeight = double.PositiveInfinity;
+            // Re-maximize after removing the frame so Windows recalculates the full monitor bounds.
+            WindowState = WindowState.Normal;
+            ResizeMode = ResizeMode.NoResize;
             WindowStyle = WindowStyle.None;
             WindowState = WindowState.Maximized;
         }
         UpdateControls();
     }
 
-    private readonly int?[] contacts = new int?[2];
-    private readonly bool[] contactClicks = new bool[2];
-    private bool mouseClick;
-    private long lastTap = -1000;
-    private bool TouchpadPressed => mouseClick || contactClicks.Contains(true);
+    [DllImport("user32")]
+    private static extern bool GetCursorPos(out CursorPoint position);
+
+    private void UpdateControls()
+    {
+        if (viewModel.MenuOverride.HasValue)
+            return;
+        bool visible =
+            WindowStyle != WindowStyle.None
+            || !firstFramePresented
+            || viewModel.Status != ConnectedStatus
+            || Restricted.Visibility == Visibility.Visible
+            || showStats
+            || ControlsBar.IsKeyboardFocusWithin;
+        if (!visible && GetCursorPos(out var cursor))
+        {
+            Point point = PointFromScreen(new Point(cursor.X, cursor.Y));
+            double margin = ControlsBar.IsVisible ? ControlsBar.ActualHeight + 8 : 24;
+            visible =
+                point.X >= 0
+                && point.X <= ActualWidth
+                && point.Y >= ActualHeight - margin
+                && point.Y <= ActualHeight;
+        }
+        viewModel.UpdateMenu(visible);
+    }
 
     private void FocusMenuOrScreen(bool show)
     {
@@ -1308,7 +1409,11 @@ public partial class StreamWindow : Window
         {
             if (!HasSession || ended || Viewport.ActualWidth <= 0 || Viewport.ActualHeight <= 0)
                 return;
-            pad?.Pointer(slot, down, (float)(point.X / Viewport.ActualWidth), (float)(point.Y / Viewport.ActualHeight));
+            pad?.Pointer(
+                slot,
+                down,
+                (float)(point.X / Viewport.ActualWidth),
+                (float)(point.Y / Viewport.ActualHeight));
             PollPad();
         }
         Viewport.TouchDown += (_, e) =>

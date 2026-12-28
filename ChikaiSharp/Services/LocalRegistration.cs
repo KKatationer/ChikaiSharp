@@ -1,3 +1,4 @@
+using ChikaiSharp.Models;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.IO;
@@ -5,7 +6,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
-using ChikaiSharp.Models;
 
 namespace ChikaiSharp.Services;
 
@@ -42,7 +42,7 @@ internal static class LocalRegistration
         }
     }
 
-    internal static async Task<RegistrationData> RegisterAsync(string address, int target, byte[] account, string? online, uint pin, uint consolePin, CancellationToken cancel)
+    internal static async Task<PairedHost> RegisterAsync(string address, int target, byte[] account, string? online, uint pin, CancellationToken cancel)
     {
         if (
             target is not (Ps5 or Ps4 or Ps4Account or Ps4Online)
@@ -84,25 +84,23 @@ internal static class LocalRegistration
         byte[] request = Request(target, account, online, pin, RandomNumberGenerator.GetBytes(16), aes);
         await stream.WriteAsync(request, token).ConfigureAwait(false);
         timeout.CancelAfter(3000);
-        return await Response(stream, aes, target, consolePin, token).ConfigureAwait(false);
+        return await Response(stream, aes, target, token).ConfigureAwait(false);
     }
 
-    internal static async Task<RegistrationData> Response(Stream stream, Aes aes, int target, uint consolePin, CancellationToken token)
+    internal static async Task<PairedHost> Response(Stream stream, Aes aes, int target, CancellationToken token)
     {
         byte[] encrypted = await ReadResponse(stream, token).ConfigureAwait(false);
         byte[] clear = Transform(aes, encrypted, false);
         try
         {
             token.ThrowIfCancellationRequested();
-            return Parse(clear, target, consolePin);
+            return Parse(clear, target);
         }
         finally
         {
             CryptographicOperations.ZeroMemory(clear);
         }
     }
-
-    // regist.c uses a fixed 'A' prefix: columns 1 and 8 of the rpcrypt.c registration tables.
 
     internal static byte[] Request(int target, byte[] account, string? online, uint pin, byte[] nonce, Aes aes, PsnRegistrationContext? psn = null)
     {
@@ -203,7 +201,6 @@ internal static class LocalRegistration
         return [.. Encoding.ASCII.GetBytes(header), .. prefix, .. Transform(aes, inner, true)];
     }
 
-    // CFB128 on the wire accepts a partial final block. .NET requires whole blocks.
     private static byte[] Transform(Aes aes, byte[] data, bool encrypt)
     {
         int length = data.Length;
@@ -262,7 +259,7 @@ internal static class LocalRegistration
         return fields;
     }
 
-    private static RegistrationData Parse(byte[] clear, int target, uint consolePin)
+    private static PairedHost Parse(byte[] clear, int target)
     {
         var fields = Fields(Encoding.UTF8.GetString(clear).TrimEnd('\0').Split("\r\n"));
         string model = target == Ps5 ? "PS5" : "PS4";
@@ -279,14 +276,12 @@ internal static class LocalRegistration
                 throw new InvalidDataException($"配对应答中的 {name} 无效。");
             return bytes;
         }
-        byte[] Text(string name, int size)
+        string Text(string name, int size)
         {
             string value = fields.GetValueOrDefault(name, "");
             if (Encoding.UTF8.GetByteCount(value) >= size || value.Contains('\0'))
                 throw new InvalidDataException($"配对应答中的 {name} 无效。");
-            byte[] bytes = new byte[size];
-            Encoding.UTF8.GetBytes(value, bytes);
-            return bytes;
+            return value;
         }
         string type = fields.GetValueOrDefault("RP-KeyType", "0");
         bool hex = type.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
@@ -294,19 +289,17 @@ internal static class LocalRegistration
             !uint.TryParse(hex ? type[2..] : type, hex ? NumberStyles.HexNumber : NumberStyles.None, CultureInfo.InvariantCulture, out uint keyType)
         )
             throw new InvalidDataException("配对应答中的 RP-KeyType 无效。");
-        return new RegistrationData
-        {
-            Target = target,
-            Pin = consolePin,
-            KeyType = keyType,
-            Mac = Hex(model + "-Mac", 6),
-            Key = Hex("RP-Key", 16),
-            RegKey = Hex(model + "-RegistKey", 16, true),
-            Name = Text(model + "-Nickname", 32),
-            Ssid = Text("AP-Ssid", 48),
-            Bssid = Text("AP-Bssid", 32),
-            ApKey = Text("AP-Key", 80),
-            ApName = Text("AP-Name", 32),
-        };
+        return new PairedHost(
+            Target: target,
+            Name: Text(model + "-Nickname", 32),
+            Mac: Hex(model + "-Mac", 6),
+            RegKey: Hex(model + "-RegistKey", 16, true),
+            Key: Hex("RP-Key", 16),
+            KeyType: keyType,
+            Pin: "",
+            Ssid: Text("AP-Ssid", 48),
+            Bssid: Text("AP-Bssid", 32),
+            ApKey: Text("AP-Key", 80),
+            ApName: Text("AP-Name", 32));
     }
 }

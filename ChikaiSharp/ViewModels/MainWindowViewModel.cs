@@ -10,7 +10,7 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
 
     internal Profile Profile
     {
-        get; private set;
+        get;
     }
     internal List<FoundHost> Discovered { get; set; } = [];
     internal List<RemoteConsole> RemoteDevices { get; set; } = [];
@@ -46,7 +46,6 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
 
     public IReadOnlyList<ConsoleEntry> Hosts { get; private set; } = [];
     public bool IsEmpty => Hosts.Count == 0;
-    public string ProfileName => "配置 · " + (Profile.Name.Length > 0 ? Profile.Name : "默认");
 
     public string Status
     {
@@ -94,7 +93,7 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    public bool CanChangeProfile => !IsPairing;
+    public bool CanOpenSettings => !IsPairing;
     public bool CanPair => CoreReady && !IsPairing;
     public string ConnectLabel => SelectedHost is { Registered: false } ? "配对…" : "连接";
     public string DeleteLabel => SelectedHost?.CanHide == true ? "隐藏主机" : "删除手动地址";
@@ -120,7 +119,7 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
     {
         Notify(nameof(ConnectLabel));
         Notify(nameof(DeleteLabel));
-        Notify(nameof(CanChangeProfile));
+        Notify(nameof(CanOpenSettings));
         Notify(nameof(CanPair));
         PairCommand.NotifyCanExecuteChanged();
         ConnectCommand.NotifyCanExecuteChanged();
@@ -143,14 +142,6 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
         Notify(nameof(Hosts));
         SelectedHost = selection;
         Notify(nameof(IsEmpty));
-    }
-
-    internal void ChangeProfile(Profile next)
-    {
-        ResetRemoteHosts();
-        powerChanges.Clear();
-        Profile = next;
-        Notify(nameof(ProfileName));
     }
 
     private void Wake()
@@ -208,12 +199,12 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
             return RemoteQuery;
         if (RemoteQuery is { IsCompletedSuccessfully: true })
             return Task.FromResult(RemoteDevices);
-        return RemoteQuery = LoadRemoteHosts(Profile, remoteLifetime.Token);
+        return RemoteQuery = LoadRemoteHosts(remoteLifetime.Token);
     }
 
-    private async Task<List<RemoteConsole>> LoadRemoteHosts(Profile source, CancellationToken cancel)
+    private async Task<List<RemoteConsole>> LoadRemoteHosts(CancellationToken cancel)
     {
-        string token = await PsnLogin.AccessToken(source, cancel);
+        string token = await PsnLogin.AccessToken(Profile, cancel);
         cancel.ThrowIfCancellationRequested();
         var devices = token.Length == 0 ? [] : await Psn.DevicesAsync(token, false, cancel);
         cancel.ThrowIfCancellationRequested();

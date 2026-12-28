@@ -21,8 +21,7 @@ internal record ConsoleEntry(string Name, string Address, string Mac, string Sta
             return TitleId.Length == 0 ? source : $"{source} · Title ID {TitleId}";
         }
     }
-    public bool CanHide =>
-        !Registered && ManualIndex == 0 && Mac.Length == 12 && Mac.All(char.IsAsciiHexDigit);
+    public bool CanHide => !Registered && ManualIndex == 0 && Mac.Length == 12 && Mac.All(char.IsAsciiHexDigit);
     internal RemoteConsole? Remote
     {
         get; init;

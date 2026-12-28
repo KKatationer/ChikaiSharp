@@ -150,7 +150,7 @@ internal sealed class LiveVideoProbe : HwndHost
 
     internal static (Profile Profile, ConsoleEntry Host) ReadyConsole(CancellationToken cancel)
     {
-        var profile = new Profile(@"Software\ChikaiSharp\Profiles");
+        var profile = new Profile();
         var targets = profile
             .Consoles([])
             .Where(h => h.Registered && h.Ps5 && h.ManualIndex > 0)

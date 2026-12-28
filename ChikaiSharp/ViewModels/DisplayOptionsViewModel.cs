@@ -1,45 +1,27 @@
 using ChikaiSharp.Models;
-using ChikaiSharp.Services;
 
 namespace ChikaiSharp.ViewModels;
 
-internal sealed class DisplayOptionsViewModel : ObservableObject
+internal sealed class DisplayOptionsViewModel
 {
     private static readonly string[] WindowTypes =
     [
-        "Selected Resolution",
-        "Custom Resolution",
-        "Adjust Manually",
+        "Windowed",
         "Fullscreen",
-        "Zoom",
-        "Stretch",
     ];
 
     public IReadOnlyList<string> Modes
     {
         get;
     } =
-    ["按串流分辨率", "自定义尺寸", "手动调整", "等比全屏", "缩放全屏", "拉伸全屏"];
+    ["窗口", "全屏"];
 
     public int Mode
     {
         get;
-        set
-        {
-            if (SetProperty(ref field, value))
-                Notify(nameof(CustomSize));
-        }
+        set;
     }
 
-    public bool CustomSize => Mode == 1;
-    public string Width
-    {
-        get; set;
-    }
-    public string Height
-    {
-        get; set;
-    }
     public bool FullscreenDoubleClick
     {
         get; set;
@@ -63,10 +45,8 @@ internal sealed class DisplayOptionsViewModel : ObservableObject
 
     public DisplayOptionsViewModel(Profile profile)
     {
-        int mode = Array.IndexOf(WindowTypes, profile.Setting("window_type", "Fullscreen"));
-        Mode = mode < 0 ? 3 : mode;
-        Width = profile.Number("custom_resolution_width", 1920, 1, 9999).ToString();
-        Height = profile.Number("custom_resolution_length", 1080, 1, 9999).ToString();
+        int mode = Array.IndexOf(WindowTypes, profile.Setting("window_type", "Windowed"));
+        Mode = Math.Max(0, mode);
         FullscreenDoubleClick = SessionOptions.Flag(profile, "fullscreen_doubleclick", false);
         HideCursor = SessionOptions.Flag(profile, "hide_cursor", true);
         Vsync = SessionOptions.Flag(profile, "vsync", false);
@@ -76,16 +56,10 @@ internal sealed class DisplayOptionsViewModel : ObservableObject
 
     public string? Validate()
     {
-        if (CustomSize && (!ValidDimension(Width) || !ValidDimension(Height)))
-            return "宽高范围为 1–9999。";
-
         return int.TryParse(LossThreshold, out int loss) && loss is >= 0 and <= 100
             ? null
             : "丢包率范围为 0–100。";
     }
-
-    private static bool ValidDimension(string value) =>
-        int.TryParse(value, out int size) && size is >= 1 and <= 9999;
 
     public void Save(Profile profile)
     {
@@ -98,11 +72,6 @@ internal sealed class DisplayOptionsViewModel : ObservableObject
             ["settings/show_stream_stats"] = ShowStats ? "true" : "false",
             ["settings/wifi_dropped_notif_percent"] = int.Parse(LossThreshold),
         };
-        if (CustomSize)
-        {
-            values["settings/custom_resolution_width"] = int.Parse(Width);
-            values["settings/custom_resolution_length"] = int.Parse(Height);
-        }
         profile.WriteSettings(values);
     }
 }

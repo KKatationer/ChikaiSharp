@@ -13,10 +13,12 @@ internal sealed class LocalSessionRequest
     {
         get;
     }
+
     internal int Target
     {
         get;
     }
+
     internal byte[] Nonce
     {
         get;
@@ -27,6 +29,51 @@ internal sealed class LocalSessionRequest
         Address = address.ToString();
         Target = target;
         Nonce = nonce;
+    }
+
+    internal static async Task<LocalSessionRequest> OpenWhenAvailableAsync(
+        string host,
+        bool ps5,
+        byte[] registration,
+        CancellationToken cancel,
+        Action waiting,
+        int port = 9295,
+        PsnRudp? remote = null)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        bool busy = false;
+        try
+        {
+            while (true)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                try
+                {
+                    return await OpenAsync(
+                        host,
+                        ps5,
+                        registration,
+                        deadline.Token,
+                        port,
+                        remote == null ? 5000 : 30000,
+                        remote);
+                }
+                catch (SessionBusyException)
+                {
+                    if (!busy)
+                    {
+                        busy = true;
+                        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+                        waiting();
+                    }
+                    await Task.Delay(TimeSpan.FromSeconds(1), deadline.Token);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!cancel.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new SessionBusyException();
+        }
     }
 
     internal static async Task<LocalSessionRequest> OpenAsync(string host, bool ps5, byte[] registration, CancellationToken cancel, int port = 9295, int timeoutMs = 5000, PsnRudp? remote = null)

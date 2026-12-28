@@ -58,17 +58,28 @@ internal sealed class RegistrationProgress : Window
         };
     }
 
-    internal RegistrationData? Run(string address, int target, byte[] account, string? online, uint pin, uint consolePin)
+    internal PairedHost? Run(
+        string address,
+        int target,
+        byte[] account,
+        string? online,
+        uint pin)
     {
         using var cancellation = new CancellationTokenSource();
         managed = cancellation;
-        RegistrationData? result = null;
+        PairedHost? result = null;
         ContentRendered += async (_, _) =>
         {
             log.AppendText("正在使用 .NET 局域网配对…");
             try
             {
-                var host = await LocalRegistration.RegisterAsync(address, target, account, online, pin, consolePin, cancellation.Token);
+                var host = await LocalRegistration.RegisterAsync(
+                    address,
+                    target,
+                    account,
+                    online,
+                    pin,
+                    cancellation.Token);
                 if (!cancelRequested)
                     result = host;
             }
@@ -89,7 +100,7 @@ internal sealed class RegistrationProgress : Window
                 state.Text = "配对失败：" + ex.Message;
             }
             complete = true;
-            if (cancelRequested || result.HasValue)
+            if (cancelRequested || result != null)
                 Close();
             else
                 action.Content = "关闭";

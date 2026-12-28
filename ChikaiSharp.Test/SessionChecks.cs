@@ -12,6 +12,7 @@ namespace ChikaiSharp.Test;
 public sealed class SessionChecks
 {
     private const string Success = "HTTP/1.1 200 OK\r\nrP-NoNcE: AAECAwQFBgcICQoLDA0ODw==\r\n\r\n";
+
     private const string Version =
         "HTTP/1.1 400 Bad\r\nRP-Application-Reason: 80108b11\r\nRP-Version: ";
 
@@ -71,6 +72,40 @@ public sealed class SessionChecks
         var busy = Start(true, token);
         await Reply("HTTP/1.1 403 Busy\r\nRP-Application-Reason: 0x80108b10\r\n\r\n");
         await Expect<SessionBusyException>(busy);
+        const string occupied = "HTTP/1.1 403 Busy\r\nRP-Application-Reason: 80108b10\r\n\r\n";
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<LocalSessionRequest> Reconnect(CancellationToken cancellation) =>
+            LocalSessionRequest.OpenWhenAvailableAsync(
+                "127.0.0.1",
+                true,
+                registration,
+                cancellation,
+                () => waiting.TrySetResult(),
+                port);
+
+        var reconnect = Reconnect(token);
+        await Reply(occupied);
+        await waiting.Task.WaitAsync(token);
+        Assert.IsFalse(reconnect.IsCompleted);
+        await Reply(occupied);
+        await Reply(Success);
+        CollectionAssert.AreEqual(result.Nonce, (await reconnect).Nonce);
+
+        waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            var interrupted = Reconnect(stop.Token);
+            await Reply(occupied);
+            await waiting.Task.WaitAsync(token);
+            stop.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => interrupted);
+        }
+
+        waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rejected = Reconnect(token);
+        await Reply("HTTP/1.1 403 Rejected\r\nRP-Application-Reason: 80108b09\r\n\r\n");
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => rejected);
+        Assert.IsFalse(waiting.Task.IsCompleted);
         foreach (
             string malformed in new[]
             {
@@ -123,15 +158,20 @@ public sealed class SessionChecks
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var token = timeout.Token;
-        var result = new RegistrationData
-        {
-            Target = 1000100,
-            Mac = [1, 2, 3, 4, 5, 6],
-            RegKey = "1234567890abcdef"u8.ToArray(),
-            Key = "abcdef1234567890"u8.ToArray(),
-        };
+        var result = new PairedHost(
+            Target: 1000100,
+            Name: "PS5",
+            Mac: [1, 2, 3, 4, 5, 6],
+            RegKey: "1234567890abcdef"u8.ToArray(),
+            Key: "abcdef1234567890"u8.ToArray(),
+            KeyType: 0,
+            Pin: "",
+            Ssid: "",
+            Bssid: "",
+            ApKey: "",
+            ApName: "");
         PsnSession.Validate(result, true, "010203040506");
-        static void Reject(RegistrationData value, bool ps5, string mac)
+        static void Reject(PairedHost value, bool ps5, string mac)
         {
             try
             {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+
 using System.Buffers.Binary;
 using System.Numerics;
 using State = ChikaiSharp.Services.ControllerFeedback.State;

@@ -1,11 +1,8 @@
-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+using ChikaiSharp.Models;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using ChikaiSharp.Models;
 using static System.Buffers.Binary.BinaryPrimitives;
 
 namespace ChikaiSharp.Services;
@@ -15,21 +12,15 @@ internal sealed class PsnRudp : IDisposable
     private readonly bool ps5;
     private readonly byte[] account;
     private readonly PsnRegistrationContext secrets;
-
-    internal Socket Socket
-    {
-        get;
-    }
-
-    internal IPEndPoint Peer
-    {
-        get;
-    }
-
     private readonly byte[] buffer = new byte[65536];
     private readonly byte[] header = RandomNumberGenerator.GetBytes(4);
+
     private ushort next = (ushort)RandomNumberGenerator.GetInt32(0x1ff, 0x5fff);
     private ushort expected;
+
+    internal Socket Socket { get; }
+
+    internal IPEndPoint Peer { get; }
 
     internal enum Phase
     {
@@ -80,7 +71,7 @@ internal sealed class PsnRudp : IDisposable
         }
     }
 
-    internal async Task<RegistrationData> RegisterAsync(CancellationToken cancel)
+    internal async Task<PairedHost> RegisterAsync(CancellationToken cancel)
     {
         Move(Phase.New, Phase.Registering);
         cancel.ThrowIfCancellationRequested();
@@ -89,7 +80,7 @@ internal sealed class PsnRudp : IDisposable
         byte[] request = LocalRegistration.Request(target, account, null, 0, RandomNumberGenerator.GetBytes(16), aes, secrets);
         using var stream = new MemoryStream(await Exchange(request, false, cancel).ConfigureAwait(false));
         var result = await LocalRegistration
-            .Response(stream, aes, target, 0, cancel)
+            .Response(stream, aes, target, cancel)
             .ConfigureAwait(false);
         if (result.RegKey[0] == 0)
             throw new InvalidDataException("PSN 注册凭据无效。");
@@ -97,11 +88,21 @@ internal sealed class PsnRudp : IDisposable
         return result;
     }
 
-    internal async Task<LocalSessionRequest> OpenAsync(byte[] reg, CancellationToken cancel)
+    internal async Task<LocalSessionRequest> OpenAsync(
+        byte[] reg,
+        CancellationToken cancel,
+        Action waiting)
     {
         Move(Phase.Registered, Phase.Opening);
         var session = await LocalSessionRequest
-            .OpenAsync(Peer.Address.ToString(), ps5, reg, cancel, Peer.Port, 30000, this)
+            .OpenWhenAvailableAsync(
+                Peer.Address.ToString(),
+                ps5,
+                reg,
+                cancel,
+                waiting,
+                Peer.Port,
+                this)
             .ConfigureAwait(false);
         await Task.Delay(10, cancel).ConfigureAwait(false);
         Move(Phase.Opening, Phase.Session);
@@ -153,7 +154,6 @@ internal sealed class PsnRudp : IDisposable
         internal ushort Seq => ReadUInt16BigEndian(Data);
     }
 
-    // Validate the entire datagram before consuming any ACK or advancing cipher state.
     internal static List<Frame>? Decode(ReadOnlySpan<byte> bytes)
     {
         List<Frame> frames = [];
@@ -329,7 +329,6 @@ internal sealed class PsnRudp : IDisposable
         }
     }
 
-    // Called even when the control worker has no incoming packets or commands.
     internal void Tick()
     {
         lock (gate)

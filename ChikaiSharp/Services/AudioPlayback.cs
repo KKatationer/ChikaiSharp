@@ -24,10 +24,12 @@ internal sealed class AudioPlayback : IWaveProvider, IDisposable
     private int stable;
     private bool ready;
     private bool ramp;
+
     public WaveFormat WaveFormat
     {
         get;
     }
+
     internal int BufferedBytes
     {
         get
@@ -36,6 +38,7 @@ internal sealed class AudioPlayback : IWaveProvider, IDisposable
                 return queue.Count * 2;
         }
     }
+
     internal int CapacityBytes => Volatile.Read(ref capacity) * 2;
 
     internal AudioPlayback(WindowsAudio owner, int channels, int rate)

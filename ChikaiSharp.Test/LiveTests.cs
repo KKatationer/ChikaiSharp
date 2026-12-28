@@ -139,7 +139,7 @@ public sealed class LiveTests
 
     private static async Task<(Profile, ConsoleEntry)> RemoteTarget(CancellationToken token)
     {
-        var profile = new Profile(@"Software\ChikaiSharp\Profiles");
+        var profile = new Profile();
         var access = await PsnLogin.AccessToken(profile, token);
         Assert.IsFalse(string.IsNullOrEmpty(access), "PSN sign-in required.");
         List<RemoteConsole> devices;

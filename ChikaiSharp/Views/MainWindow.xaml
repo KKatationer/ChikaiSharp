@@ -61,7 +61,7 @@
           <Menu Padding="0" Background="Transparent" Margin="0,0,8,0"
               FontFamily="{Binding FontFamily, RelativeSource={RelativeSource AncestorType=Window}}"
               FontSize="{Binding FontSize, RelativeSource={RelativeSource AncestorType=Window}}">
-            <MenuItem Header="配置" IsEnabled="{Binding CanChangeProfile}" MinHeight="32" Padding="13,6"
+            <MenuItem Header="配置" IsEnabled="{Binding CanOpenSettings}" MinHeight="32" Padding="13,6"
                 Foreground="{StaticResource InkBrush}">
               <MenuItem.Template>
                 <ControlTemplate TargetType="MenuItem">
@@ -112,23 +112,16 @@
               <Separator />
               <MenuItem Style="{StaticResource ProfileCommand}" Header="登录 PSN" Click="Login_Click" />
               <MenuItem Style="{StaticResource ProfileCommand}" Header="刷新 PSN 主机" Click="RefreshPsn_Click" />
-              <MenuItem Style="{StaticResource ProfileCommand}" Header="清除当前配置的 PSN 凭据" Click="ClearPsn_Click" />
+              <MenuItem Style="{StaticResource ProfileCommand}" Header="清除 PSN 凭据" Click="ClearPsn_Click" />
               <Separator />
-              <MenuItem Style="{StaticResource ProfileCommand}" Header="导出当前配置" Click="ExportProfile_Click" />
-              <MenuItem Style="{StaticResource ProfileCommand}" Header="导入配置" Click="ImportProfile_Click" />
-              <MenuItem Style="{StaticResource ProfileCommand}" Header="切换配置" Click="SwitchProfile_Click" />
-              <MenuItem Style="{StaticResource ProfileCommand}" Header="新建配置" Click="CreateProfile_Click" />
-              <MenuItem Style="{StaticResource ProfileCommand}" Header="删除配置" Click="DeleteProfile_Click" />
-              <Separator />
+              <MenuItem Style="{StaticResource ProfileCommand}" Header="打开配置目录" Click="OpenProfileFolder_Click" />
               <MenuItem Style="{StaticResource ProfileCommand}" Header="关于 ChikaiSharp" Click="About_Click" />
             </MenuItem>
           </Menu>
           <Button Content="串流设置" Click="Settings_Click" Margin="0"/>
         </StackPanel>
-        <StackPanel VerticalAlignment="Center">
-          <TextBlock Text="PlayStation 主机" FontSize="25" FontWeight="SemiBold" Foreground="White"/>
-          <TextBlock Text="{Binding ProfileName}" Foreground="#C7E3D8" FontSize="12" TextTrimming="CharacterEllipsis"/>
-        </StackPanel>
+        <TextBlock Text="PlayStation 主机" FontSize="25" FontWeight="SemiBold" Foreground="White"
+                   VerticalAlignment="Center"/>
       </DockPanel>
     </Grid>
 

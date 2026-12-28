@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 namespace ChikaiSharp.Services;
 
 internal static class GaloisField
