@@ -5,6 +5,8 @@ using ChikaiSharp.Views.Controls;
 using ChikaiSharp.Views.Dialogs;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -547,7 +549,7 @@ public partial class StreamWindow : Window
         }
         // Remote registration keys are scoped to this session. Never overwrite the LAN pair.
         viewModel.Status = "正在协商 PSN 远程会话…";
-        var request = await connecting.OpenAsync(registration.RegKey, cancel, WaitingForRelease);
+        var request = await connecting.OpenAsync(registration.RegKey, WaitingForRelease, cancel);
         cancel.ThrowIfCancellationRequested();
         startup = null;
         await StartSessionAsync(request, registration.RegKey, registration.Key, outputDevice, cancel);
@@ -594,20 +596,10 @@ public partial class StreamWindow : Window
             LocalSessionRequest local;
             try
             {
-                local = await LocalSessionRequest.OpenWhenAvailableAsync(
-                    host.Address,
-                    host.Ps5,
-                    credentials.RegKey,
-                    cancel,
-                    WaitingForRelease);
+                local = await LocalSessionRequest.OpenWhenAvailableAsync(host.Address, host.Ps5, credentials.RegKey, WaitingForRelease, cancel);
                 cancel.ThrowIfCancellationRequested();
             }
-            catch (Exception ex)
-                when (ex
-                        is System.Net.Sockets.SocketException
-                            or System.IO.IOException
-                            or TimeoutException
-                )
+            catch (Exception ex) when (ex is SocketException or IOException or TimeoutException)
             {
                 if (!await RetryAsync(ex.Message))
                     break;

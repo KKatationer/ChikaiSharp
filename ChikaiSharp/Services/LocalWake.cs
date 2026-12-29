@@ -8,11 +8,13 @@ namespace ChikaiSharp.Services;
 
 internal static class LocalWake
 {
-    internal static void Send(ConsoleEntry host, byte[] regKey)
+    private const int WakeTimeoutSeconds = 60;
+
+    private static LocalWakeSender CreateSender(ConsoleEntry host, byte[] regKey)
     {
         if (!ulong.TryParse(PairedHost.RegistrationKeyText(regKey), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong credential))
             throw new InvalidOperationException("此主机缺少有效的唤醒凭据。");
-        ConsoleDiscovery.Wake(host.Address, credential, host.Ps5);
+        return new LocalWakeSender(host.Address, credential, host.Ps5);
     }
 
     internal static async Task<HostPower> PrepareAsync(ConsoleEntry host, byte[] regKey, Action<string> status, CancellationToken cancel, Action? wakeSent = null)
@@ -57,37 +59,41 @@ internal static class LocalWake
             if (host.Power != HostPower.Standby)
             {
                 status("正在查询主机电源状态…");
-                try
-                {
-                    if (await observed.Task.WaitAsync(TimeSpan.FromSeconds(2.5), cancel) == HostPower.Ready)
-                        return HostPower.Ready;
-                }
-                catch (TimeoutException)
-                {
+
+                await Task.WhenAny(observed.Task, Task.Delay(TimeSpan.FromSeconds(2.5), cancel));
+                cancel.ThrowIfCancellationRequested();
+
+                if (!observed.Task.IsCompleted)
                     return HostPower.Unknown;
-                }
+
+                if (await observed.Task == HostPower.Ready)
+                    return HostPower.Ready;
             }
 
             status("正在唤醒主机，等待主机上线…");
-            var clock = Stopwatch.StartNew();
-            const int wakeTimeoutSeconds = 60;
-            var limit = TimeSpan.FromSeconds(wakeTimeoutSeconds);
 
+            var clock = Stopwatch.StartNew();
+            var limit = TimeSpan.FromSeconds(WakeTimeoutSeconds);
+            cancel.ThrowIfCancellationRequested();
+
+            if (ready.Task.IsCompleted)
+                return HostPower.Standby;
+
+            using var sender = CreateSender(host, regKey);
             while (!ready.Task.IsCompleted)
             {
                 cancel.ThrowIfCancellationRequested();
+
                 var remaining = limit - clock.Elapsed;
                 if (remaining <= TimeSpan.Zero)
-                    throw new TimeoutException($"等待主机唤醒超时（{wakeTimeoutSeconds} 秒）。请检查主机的待机联网和网络唤醒设置。");
+                    throw new TimeoutException($"等待主机唤醒超时（{WakeTimeoutSeconds} 秒）。请检查主机的待机联网和网络唤醒设置。");
 
-                Send(host, regKey);
+                sender.Send();
                 wakeSent?.Invoke();
 
-                try
-                {
-                    await ready.Task.WaitAsync(TimeSpan.FromSeconds(Math.Min(1, remaining.TotalSeconds)), cancel);
-                }
-                catch (TimeoutException) { }
+                var retry = Task.Delay(TimeSpan.FromSeconds(Math.Min(1, remaining.TotalSeconds)), cancel);
+                await Task.WhenAny(ready.Task, retry);
+                cancel.ThrowIfCancellationRequested();
             }
             return HostPower.Standby;
         }
@@ -95,5 +101,11 @@ internal static class LocalWake
         {
             watcher.Dispose();
         }
+    }
+
+    internal static void Send(ConsoleEntry host, byte[] regKey)
+    {
+        using var sender = CreateSender(host, regKey);
+        sender.Send();
     }
 }

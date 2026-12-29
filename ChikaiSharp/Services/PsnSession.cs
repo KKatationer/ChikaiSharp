@@ -65,10 +65,7 @@ internal sealed class PsnSession(string token, int bindings) : IAsyncDisposable
         return result;
     }
 
-    internal Task<LocalSessionRequest> OpenAsync(
-        byte[] registration,
-        CancellationToken cancel,
-        Action waiting) => Control.OpenAsync(registration, cancel, waiting);
+    internal Task<LocalSessionRequest> OpenAsync(byte[] registration, Action waiting, CancellationToken cancel) => Control.OpenAsync(registration, waiting, cancel);
 
     internal void Attach(LocalControl control) => Control.Attach(control);
 

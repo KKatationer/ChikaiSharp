@@ -1,9 +1,9 @@
+using ChikaiSharp.Models;
+using ChikaiSharp.Services;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using ChikaiSharp.Models;
-using ChikaiSharp.Services;
 using Decision = ChikaiSharp.Services.LocalControl.Decision;
 
 namespace ChikaiSharp.Test;
@@ -74,14 +74,7 @@ public sealed class SessionChecks
         await Expect<SessionBusyException>(busy);
         const string occupied = "HTTP/1.1 403 Busy\r\nRP-Application-Reason: 80108b10\r\n\r\n";
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task<LocalSessionRequest> Reconnect(CancellationToken cancellation) =>
-            LocalSessionRequest.OpenWhenAvailableAsync(
-                "127.0.0.1",
-                true,
-                registration,
-                cancellation,
-                () => waiting.TrySetResult(),
-                port);
+        Task<LocalSessionRequest> Reconnect(CancellationToken cancellation) => LocalSessionRequest.OpenWhenAvailableAsync("127.0.0.1", true, registration, () => waiting.TrySetResult(), cancellation, port);
 
         var reconnect = Reconnect(token);
         await Reply(occupied);

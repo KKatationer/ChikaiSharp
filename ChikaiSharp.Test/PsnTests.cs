@@ -207,10 +207,7 @@ public sealed class PsnTests
         }
         remote.Move(PsnRudp.Phase.New, PsnRudp.Phase.Registered);
         int waits = 0;
-        var opening = remote.OpenAsync(
-            "0123456789abcdef"u8.ToArray(),
-            token,
-            () => waits++);
+        var opening = remote.OpenAsync("0123456789abcdef"u8.ToArray(), () => waits++, token);
         await Handshake();
         await Receive(0x20);
         await Reply(0x0230, 3, "HTTP/1.1 403 Busy\r\nRP-Application-Reason: 80108b10\r\n\r\n"u8.ToArray());

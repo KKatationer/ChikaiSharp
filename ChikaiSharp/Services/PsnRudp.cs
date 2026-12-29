@@ -88,22 +88,10 @@ internal sealed class PsnRudp : IDisposable
         return result;
     }
 
-    internal async Task<LocalSessionRequest> OpenAsync(
-        byte[] reg,
-        CancellationToken cancel,
-        Action waiting)
+    internal async Task<LocalSessionRequest> OpenAsync(byte[] reg, Action waiting, CancellationToken cancel)
     {
         Move(Phase.Registered, Phase.Opening);
-        var session = await LocalSessionRequest
-            .OpenWhenAvailableAsync(
-                Peer.Address.ToString(),
-                ps5,
-                reg,
-                cancel,
-                waiting,
-                Peer.Port,
-                this)
-            .ConfigureAwait(false);
+        var session = await LocalSessionRequest.OpenWhenAvailableAsync(Peer.Address.ToString(), ps5, reg, waiting, cancel, Peer.Port, this).ConfigureAwait(false);
         await Task.Delay(10, cancel).ConfigureAwait(false);
         Move(Phase.Opening, Phase.Session);
         return session;

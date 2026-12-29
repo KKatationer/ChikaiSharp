@@ -3,7 +3,6 @@ using System.Net.Sockets;
 
 namespace ChikaiSharp.Services;
 
-// One receive worker per channel. A reorder deadline must not discard an outstanding read.
 internal sealed class DatagramChannel : IDisposable
 {
     private Task? worker;

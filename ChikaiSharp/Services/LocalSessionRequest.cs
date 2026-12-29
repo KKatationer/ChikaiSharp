@@ -9,20 +9,11 @@ namespace ChikaiSharp.Services;
 
 internal sealed class LocalSessionRequest
 {
-    internal string Address
-    {
-        get;
-    }
+    internal string Address { get; }
 
-    internal int Target
-    {
-        get;
-    }
+    internal int Target { get; }
 
-    internal byte[] Nonce
-    {
-        get;
-    }
+    internal byte[] Nonce { get; }
 
     private LocalSessionRequest(IPAddress address, int target, byte[] nonce)
     {
@@ -31,14 +22,7 @@ internal sealed class LocalSessionRequest
         Nonce = nonce;
     }
 
-    internal static async Task<LocalSessionRequest> OpenWhenAvailableAsync(
-        string host,
-        bool ps5,
-        byte[] registration,
-        CancellationToken cancel,
-        Action waiting,
-        int port = 9295,
-        PsnRudp? remote = null)
+    internal static async Task<LocalSessionRequest> OpenWhenAvailableAsync(string host, bool ps5, byte[] registration, Action onWaiting, CancellationToken cancel, int port = 9295, PsnRudp? remote = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         bool busy = false;
@@ -64,7 +48,7 @@ internal sealed class LocalSessionRequest
                     {
                         busy = true;
                         deadline.CancelAfter(TimeSpan.FromSeconds(20));
-                        waiting();
+                        onWaiting();
                     }
                     await Task.Delay(TimeSpan.FromSeconds(1), deadline.Token);
                 }

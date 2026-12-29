@@ -1,11 +1,10 @@
-
+using ChikaiSharp.Models;
+using Google.Protobuf;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
-using ChikaiSharp.Models;
-using Google.Protobuf;
 using Tkproto;
 using static System.Buffers.Binary.BinaryPrimitives;
 using Kind = Tkproto.TakionMessage.Types.PayloadType;
@@ -15,46 +14,30 @@ namespace ChikaiSharp.Services;
 
 internal sealed class LanStream(LocalControl control, LanControl ctrl, bool ps5, int resolution, int fps, int bitrate, bool requestIdr, VideoPacketReceiver receiver, WindowsVideoSession.Sample? video, Action<int, ReadOnlySpan<byte>, int> device, Action<int, string?> status, PsnSession? remote = null) : IDisposable
 {
-    private readonly CancellationTokenSource stop = new CancellationTokenSource();
+    private readonly CancellationTokenSource stop = new();
+    private readonly KeyframeRecovery recovery = new();
     private readonly LocalDatagrams udp = control.Datagrams;
     private readonly ECDiffieHellman exchange = ECDiffieHellman.Create(ECCurve.CreateFromFriendlyName("secP256k1"));
+    private readonly byte[] lastPad = new byte[17];
+
     private LanTakion? media;
     private LanCipher? outbound;
     private LanCipher? inbound;
     private (int Down, int Up, int Rtt) network;
     private int phase;
-    private int Codec => ctrl.ServerType is 0 or 1 ? 0 : ctrl.Codec;
     private string? failure;
+    private int expected = 1;
+    private ResolutionPayload[] profiles = [];
+    private int profile = -1;
+    private int last = -1;
+    private int submitted = -1;
+    private long lost;
+    private long bytes;
+    private long since = Stopwatch.GetTimestamp();
+    private double bitrateMbps;
+    private bool padReady;
 
-    internal int Command(LanControl.UiCommand command, ReadOnlySpan<byte> payload = default)
-    {
-        try
-        {
-            ctrl.Command((int)command, payload);
-            return 0;
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-        {
-            Trace.WriteLine($"LAN command {command}: {ex.GetType().Name}");
-            return -1;
-        }
-    }
-
-    internal int Microphone(byte[] packet, int length)
-    {
-        if (Volatile.Read(ref phase) != 4)
-            return -1;
-        try
-        {
-            media!.Microphone(packet.AsSpan(0, length));
-            return 0;
-        }
-        catch (Exception ex) when (ex is SocketException or InvalidOperationException)
-        {
-            Trace.WriteLine($"Microphone: {ex.GetType().Name}");
-            return -1;
-        }
-    }
+    private int Codec => ctrl.ServerType is 0 or 1 ? 0 : ctrl.Codec;
 
     private void Advance(int expected)
     {
@@ -68,109 +51,6 @@ internal sealed class LanStream(LocalControl control, LanControl ctrl, bool ps5,
         Interlocked.Exchange(ref phase, -1);
         udp.Changed.Set();
     }
-
-    internal int Invoke(Step step, ReadOnlySpan<byte> data, int value)
-    {
-        try
-        {
-            switch (step)
-            {
-                case Step.Control or Step.ControlSend or Step.ControlReceive or Step.StopControl:
-                    return ctrl.Step(step, data);
-                case Step.Probe:
-                    if (remote != null)
-                    {
-                        status(12, null);
-                        remote.OpenData(udp, stop.Token);
-                        status(13, null);
-                    }
-                    network = new LanProbe(udp, stop.Token).Run();
-                    break;
-                case Step.OpenMedia:
-                    remote?.Switch(stop.Token);
-                    if (ctrl.SessionId.Length == 0)
-                        throw new InvalidDataException("主机未确认串流会话标识。");
-                    media = new LanTakion(udp, ps5 ? 12 : 9, 9296, () => Advance(0), () => Fail("媒体连接已断开。"), Message, Av, _ => { })
-                    {
-                        Mtu = Math.Min(network.Up, network.Down),
-                    };
-                    media.Start();
-                    break;
-                case Step.Status:
-                    int current = Volatile.Read(ref phase);
-                    return current < 0 ? -1
-                        : current >= expected ? 1
-                        : 0;
-                case Step.Big:
-                    expected = 2;
-                    media!.SendMessage(Big(), 1);
-                    break;
-                case Step.StreamInfo:
-                    expected = 3;
-                    break;
-                case Step.Connected:
-                    if (Interlocked.CompareExchange(ref phase, 4, 3) != 3)
-                        return -1;
-                    status(1, null);
-                    break;
-                case Step.Message:
-                    media!.SendMessage(data.ToArray(), 1);
-                    break;
-                case Step.Feedback:
-                    Span<byte> feedback = stackalloc byte[64];
-                    data.CopyTo(feedback);
-                    media!.Feedback(feedback[..data.Length]);
-                    break;
-                case Step.Congestion:
-                    if (Volatile.Read(ref phase) < 2)
-                        return 0;
-                    media!.Congestion(ReadUInt16LittleEndian(data), ReadUInt16LittleEndian(data[2..]));
-                    break;
-                case Step.CloseMedia:
-                    media?.Dispose();
-                    break;
-                case Step.Cancel:
-                    stop.Cancel();
-                    control.StopWorker();
-                    if (Volatile.Read(ref phase) < 1)
-                        control.Cancel();
-                    break;
-                case Step.Finished:
-                    status(stop.IsCancellationRequested ? 14 : value == 1 ? 5 : 3, failure ?? "串流连接结束。");
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(step));
-            }
-            return 0;
-        }
-        catch (Exception ex)
-            when (ex
-                    is IOException
-                        or InvalidDataException
-                        or TimeoutException
-                        or SocketException
-                        or ArgumentException
-                        or InvalidOperationException
-                        or CryptographicException
-                        or OperationCanceledException
-            )
-        {
-            if (
-                step == Step.Probe
-                && !stop.IsCancellationRequested
-                && (remote == null || remote.DataReady)
-            )
-            {
-                Trace.WriteLine($"LAN probe failed ({ex.GetType().Name}); using protocol defaults.");
-                network = (1454, 1454, 1);
-                return -1;
-            }
-            Fail($"{(remote == null ? "局域网" : "PSN")} {step}：{ex.GetType().Name}");
-            return step == Step.Probe ? -2 : -1;
-        }
-    }
-
-    private int expected = 1;
 
     private byte[] Big()
     {
@@ -317,38 +197,6 @@ internal sealed class LanStream(LocalControl control, LanControl ctrl, bool ps5,
         Advance(2);
     }
 
-    public void Dispose()
-    {
-        media?.Dispose();
-        outbound?.Dispose();
-        inbound?.Dispose();
-        exchange.Dispose();
-        ctrl.Dispose();
-        stop.Dispose();
-    }
-
-    private ResolutionPayload[] profiles = [];
-    private int profile = -1;
-    private int last = -1;
-    private int submitted = -1;
-    private readonly KeyframeRecovery recovery = new KeyframeRecovery();
-    private long lost;
-    private long bytes;
-    private long since = Stopwatch.GetTimestamp();
-    private double bitrateMbps;
-    private readonly byte[] lastPad = new byte[17];
-    private bool padReady;
-    internal ulong Lost => (ulong)Interlocked.Read(ref lost);
-    internal double Bitrate => Volatile.Read(ref bitrateMbps);
-    internal Func<LanAv, bool>? VideoFilter
-    {
-        get; init;
-    }
-    internal Action? KeyframeRequested
-    {
-        get; init;
-    }
-
     private void Pad(ReadOnlySpan<byte> data, int type)
     {
         switch (type)
@@ -356,12 +204,14 @@ internal sealed class LanStream(LocalControl control, LanControl ctrl, bool ps5,
             case 7 when data.Length >= 3:
                 device(4, data[1..3], 0);
                 break;
+
             case 11 when data.Length >= 25:
                 Span<byte> effects = stackalloc byte[22];
                 data[1..3].CopyTo(effects);
                 data[5..25].CopyTo(effects[2..]);
                 device(5, effects, 0);
                 break;
+
             case 9 when data.Length is 17 or 25:
                 data = data[^17..];
                 if (!padReady || lastPad[0] != data[0])
@@ -453,6 +303,144 @@ internal sealed class LanStream(LocalControl control, LanControl ctrl, bool ps5,
         submitted = packet.FrameIndex;
     }
 
+    internal ulong Lost => (ulong)Interlocked.Read(ref lost);
+
+    internal double Bitrate => Volatile.Read(ref bitrateMbps);
+
+    internal Func<LanAv, bool>? VideoFilter { get; init; }
+
+    internal Action? KeyframeRequested { get; init; }
+
+    internal int Command(LanControl.UiCommand command, ReadOnlySpan<byte> payload = default)
+    {
+        try
+        {
+            ctrl.Command((int)command, payload);
+            return 0;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            Trace.WriteLine($"LAN command {command}: {ex.GetType().Name}");
+            return -1;
+        }
+    }
+
+    internal int Microphone(byte[] packet, int length)
+    {
+        if (Volatile.Read(ref phase) != 4)
+            return -1;
+        try
+        {
+            media!.Microphone(packet.AsSpan(0, length));
+            return 0;
+        }
+        catch (Exception ex) when (ex is SocketException or InvalidOperationException)
+        {
+            Trace.WriteLine($"Microphone: {ex.GetType().Name}");
+            return -1;
+        }
+    }
+
+    internal int Invoke(Step step, ReadOnlySpan<byte> data, int value)
+    {
+        try
+        {
+            switch (step)
+            {
+                case Step.Control or Step.ControlSend or Step.ControlReceive or Step.StopControl:
+                    return ctrl.Step(step, data);
+
+                case Step.Probe:
+                    if (remote != null)
+                    {
+                        status(12, null);
+                        remote.OpenData(udp, stop.Token);
+                        status(13, null);
+                    }
+                    network = new LanProbe(udp, stop.Token).Run();
+                    break;
+
+                case Step.OpenMedia:
+                    remote?.Switch(stop.Token);
+                    if (ctrl.SessionId.Length == 0)
+                        throw new InvalidDataException("主机未确认串流会话标识。");
+                    media = new LanTakion(udp, ps5 ? 12 : 9, 9296, () => Advance(0), () => Fail("媒体连接已断开。"), Message, Av, _ => { })
+                    {
+                        Mtu = Math.Min(network.Up, network.Down),
+                    };
+                    media.Start();
+                    break;
+
+                case Step.Status:
+                    int current = Volatile.Read(ref phase);
+                    return current < 0 ? -1
+                        : current >= expected ? 1
+                        : 0;
+
+                case Step.Big:
+                    expected = 2;
+                    media!.SendMessage(Big(), 1);
+                    break;
+
+                case Step.StreamInfo:
+                    expected = 3;
+                    break;
+
+                case Step.Connected:
+                    if (Interlocked.CompareExchange(ref phase, 4, 3) != 3)
+                        return -1;
+                    status(1, null);
+                    break;
+
+                case Step.Message:
+                    media!.SendMessage(data.ToArray(), 1);
+                    break;
+
+                case Step.Feedback:
+                    Span<byte> feedback = stackalloc byte[64];
+                    data.CopyTo(feedback);
+                    media!.Feedback(feedback[..data.Length]);
+                    break;
+
+                case Step.Congestion:
+                    if (Volatile.Read(ref phase) < 2)
+                        return 0;
+                    media!.Congestion(ReadUInt16LittleEndian(data), ReadUInt16LittleEndian(data[2..]));
+                    break;
+
+                case Step.CloseMedia:
+                    media?.Dispose();
+                    break;
+
+                case Step.Cancel:
+                    stop.Cancel();
+                    control.StopWorker();
+                    if (Volatile.Read(ref phase) < 1)
+                        control.Cancel();
+                    break;
+
+                case Step.Finished:
+                    status(stop.IsCancellationRequested ? 14 : value == 1 ? 5 : 3, failure ?? "串流连接结束。");
+                    break;
+
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(step));
+            }
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or TimeoutException or SocketException or ArgumentException or InvalidOperationException or CryptographicException or OperationCanceledException)
+        {
+            if (step == Step.Probe && !stop.IsCancellationRequested && (remote == null || remote.DataReady))
+            {
+                Trace.WriteLine($"LAN probe failed ({ex.GetType().Name}); using protocol defaults.");
+                network = (1454, 1454, 1);
+                return -1;
+            }
+            Fail($"{(remote == null ? "局域网" : "PSN")} {step}：{ex.GetType().Name}");
+            return step == Step.Probe ? -2 : -1;
+        }
+    }
+
     internal static bool IsIntra(ReadOnlySpan<byte> data, int codec)
     {
         while (data.Length >= 4)
@@ -465,5 +453,15 @@ internal sealed class LanStream(LocalControl control, LanControl ctrl, bool ps5,
                 return true;
         }
         return false;
+    }
+
+    public void Dispose()
+    {
+        media?.Dispose();
+        outbound?.Dispose();
+        inbound?.Dispose();
+        exchange.Dispose();
+        ctrl.Dispose();
+        stop.Dispose();
     }
 }
