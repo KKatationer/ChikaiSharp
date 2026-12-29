@@ -151,7 +151,7 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
 
         try
         {
-            ConsoleDiscovery.Wake(host.Address, Profile.Credential(host.Mac), host.Ps5);
+            ConsoleDevice.Wake(host.Address, Profile.Credential(host.Mac), host.Ps5);
             _ = TrackPowerChange(host.Mac);
             Status = "已发送唤醒请求。";
         }

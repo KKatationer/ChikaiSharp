@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using ChikaiSharp.Models;
+using ChikaiSharp.Services;
 using ChikaiSharp.ViewModels;
 
 namespace ChikaiSharp.Test;
@@ -13,6 +14,57 @@ public sealed class ProfileTests
 
     [TestCleanup]
     public void CleanUp() => directory.Delete(true);
+
+    [TestMethod]
+    public async Task RemoteLoginRejectsChangedAccountBeforeCreatingTransport()
+    {
+        var profile = new Profile(FileName);
+        var host = new ConsoleEntry("PS5", "", "", "", true, true);
+        var remote = new RemoteConsole(host.Name, new byte[32], true);
+        var messages = new List<string>();
+        var device = new ConsoleDevice(host, [], [], messages.Add, () => Assert.Fail("Unexpected LAN wake"));
+
+        Task Connect(Func<CancellationToken, Task<string>> login)
+        {
+            return device.ConnectRemoteAsync(
+                profile,
+                remote,
+                false,
+                null,
+                login,
+                _ => Assert.Fail("Unexpected transport progress"),
+                (_, _, _) => Assert.Fail("Unexpected stream"),
+                CancellationToken.None);
+        }
+
+        try
+        {
+            await Assert.ThrowsExactlyAsync<FormatException>(() => Connect(_ => Task.FromResult("unused")));
+            Assert.AreEqual(0, messages.Count);
+            await device.DisconnectAsync();
+
+            profile.Set("psn_account_id", Convert.ToBase64String(new byte[8]));
+            await Connect(_ => Task.FromResult(string.Empty));
+            Assert.AreEqual("已取消 PSN 登录。", messages.Last());
+            Assert.IsNull(device.Current?.Remote);
+            await device.DisconnectAsync();
+
+            Task<string> ChangeAccount(CancellationToken token)
+            {
+                profile.Set("psn_account_id", Convert.ToBase64String(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }));
+                return Task.FromResult("unused");
+            }
+
+            var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Connect(ChangeAccount));
+            StringAssert.Contains(error.Message, "PSN 账号已更换");
+            Assert.IsNull(device.Current?.Remote);
+            Assert.IsNull(device.Session);
+        }
+        finally
+        {
+            await device.DisconnectAsync();
+        }
+    }
 
     [TestMethod]
     public void StartupModesRoundTripAsWindowedOrFullscreen()

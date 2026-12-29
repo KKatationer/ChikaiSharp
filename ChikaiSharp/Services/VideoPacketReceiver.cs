@@ -1,9 +1,7 @@
-
 using System.Buffers.Binary;
 
 namespace ChikaiSharp.Services;
 
-// One receiver per serialized video stream. The frame is valid until the next Push.
 internal sealed class VideoPacketReceiver
 {
     internal enum Result
@@ -27,50 +25,32 @@ internal sealed class VideoPacketReceiver
     private bool finished;
 
     internal byte[] Buffer { get; private set; } = [];
-    internal int FrameLength
-    {
-        get; private set;
-    }
-    internal int Frames
-    {
-        get; private set;
-    }
-    internal int Restored
-    {
-        get; private set;
-    }
-    internal int Failures
-    {
-        get; private set;
-    }
-    internal int Duplicates
-    {
-        get; private set;
-    }
-    internal int Late
-    {
-        get; private set;
-    }
-    internal int Invalid
-    {
-        get; private set;
-    }
-    internal int Packets
-    {
-        get; private set;
-    }
+
+    internal int FrameLength { get; private set; }
+
+    internal int Frames { get; private set; }
+
+    internal int Restored { get; private set; }
+
+    internal int Failures { get; private set; }
+
+    internal int Duplicates { get; private set; }
+
+    internal int Late { get; private set; }
+
+    internal int Invalid { get; private set; }
+
+    internal int Packets { get; private set; }
 
     internal Result Push(ushort frame, int stream, int index, int total, int fec, ReadOnlySpan<byte> data, out int previousReceived, out int previousLost)
     {
         previousReceived = previousLost = 0;
-        if (
-            total < 1
+        if (total < 1
             || total > lengths.Length
             || fec < 0
             || fec >= total
             || (uint)index >= (uint)total
-            || data.Length is < 2 or > 65535
-        )
+            || data.Length is < 2 or > 65535)
             return Reject();
 
         int distance = unchecked((ushort)(frame - current));

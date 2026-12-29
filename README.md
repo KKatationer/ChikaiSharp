@@ -88,10 +88,10 @@ dotnet run --project .\ChikaiSharp\ChikaiSharp.csproj
 
 ```powershell
 dotnet build .\ChikaiSharp.slnx -c Debug
-dotnet publish .\ChikaiSharp\ChikaiSharp.csproj -c Release
+dotnet publish .\ChikaiSharp\ChikaiSharp.csproj -c Release -p:PublishProfile=FolderProfile
 ```
 
-发布完成后，打开 `ChikaiSharp\bin\Release\net10.0-windows\win-x64\publish`，运行其中的 `ChikaiSharp.exe`。
+发布完成后，打开 `ChikaiSharp\bin\Publish`，运行其中的 `ChikaiSharp.exe`。
 
 ## 项目结构与技术栈
 

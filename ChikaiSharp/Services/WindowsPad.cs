@@ -13,13 +13,17 @@ using Touch = ChikaiSharp.Services.ControllerFeedback.Touch;
 
 namespace ChikaiSharp.Services;
 
-internal sealed class WindowsPad(bool ps5, Action<string> error) : IDisposable
+internal sealed class WindowsPad : IDisposable
 {
     private const Speakers HapticSpeakers = Speakers.FrontLeft | Speakers.FrontRight | Speakers.BackLeft | Speakers.BackRight;
 
     internal static readonly WaveFormatExtensible HapticFormat = new(48000, 16, 4, (int)HapticSpeakers);
 
     private readonly Lock gate = new();
+    private readonly bool ps5;
+    private readonly Action<string> error;
+    private readonly AudioUnits hapticUnits;
+    private readonly Queue<int> packets = new(6);
     private readonly Touch[] pointers = [new Touch { Id = -1 }, new Touch { Id = -1 }];
     private readonly int[] contacts = [-1, -1];
     private readonly byte[] quad = new byte[HapticFormat.AverageBytesPerSecond / 100];
@@ -34,7 +38,6 @@ internal sealed class WindowsPad(bool ps5, Action<string> error) : IDisposable
     private bool extended = true;
     private float hapticGain = 1;
     private float rumbleGain = 1;
-    private readonly Queue<int> packets = new(6);
     private long tick;
     private bool fallback;
     private WasapiPlayer? audio;
@@ -495,6 +498,23 @@ internal sealed class WindowsPad(bool ps5, Action<string> error) : IDisposable
         foreach (byte b in bytes)
             crc = Update(crc, b);
         return ~crc;
+    }
+
+    internal WindowsPad(bool ps5, Action<string> error)
+    {
+        this.ps5 = ps5;
+        this.error = error;
+        hapticUnits = new AudioUnits(true, unit => Event(3, unit));
+    }
+
+    internal void ResetHaptics()
+    {
+        hapticUnits.Reset();
+    }
+
+    internal void ReceiveHaptics(ReadOnlySpan<byte> bytes, int layout)
+    {
+        hapticUnits.Receive(bytes, layout);
     }
 
     internal State Poll(bool touchpadPressed, int focus, out bool toggleMic)

@@ -6,9 +6,14 @@ namespace ChikaiSharp;
 
 public partial class App : Application
 {
+    internal bool OpenMainWindowOnStartup { get; init; } = true;
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (!OpenMainWindowOnStartup)
+            return;
+
         try
         {
             MainWindow = new MainWindow();

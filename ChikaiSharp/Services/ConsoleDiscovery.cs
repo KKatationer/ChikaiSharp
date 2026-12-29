@@ -199,12 +199,6 @@ internal sealed class ConsoleDiscovery : IDisposable
         }
     }
 
-    internal static void Wake(string address, ulong credential, bool ps5)
-    {
-        using var sender = new LocalWakeSender(address, credential, ps5);
-        sender.Send();
-    }
-
     public void Dispose()
     {
         lifetime.Cancel();

@@ -17,6 +17,175 @@ public sealed class SessionChecks
         "HTTP/1.1 400 Bad\r\nRP-Application-Reason: 80108b11\r\nRP-Version: ";
 
     [TestMethod]
+    public async Task DeviceOwnsOneSessionAndIgnoresEventsAfterDisconnect()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var host = new ConsoleEntry("PS5", "127.0.0.1", "", "", true, true);
+        var registration = new byte[16];
+        "abcdef01"u8.CopyTo(registration);
+        var key = new byte[16];
+        var device = new ConsoleDevice(host, registration, key, _ => { }, () => Assert.Fail("Unexpected wake"));
+        var opening = LocalSessionRequest.OpenAsync(host.Address, true, registration, timeout.Token,
+            ((IPEndPoint)listener.LocalEndpoint).Port, 3000);
+        using var peer = await listener.AcceptTcpClientAsync(timeout.Token);
+        await peer.GetStream().WriteAsync(Encoding.ASCII.GetBytes(Success), timeout.Token);
+        var request = await opening;
+        var session = device.Begin(timeout.Token);
+        void Start()
+        {
+            session.StartNetwork(
+                request,
+                registration,
+                key,
+                true,
+                new VideoSettings("720p", 60, 15000, "h264"),
+                new SessionOptions("ask", false, true, 0.05f),
+                (_, _) => { });
+        }
+
+        Start();
+        try
+        {
+            var first = device.Session;
+            Assert.IsNotNull(first);
+            Assert.ThrowsExactly<InvalidOperationException>(Start);
+            Assert.AreSame(first, device.Session);
+            Assert.IsTrue(device.Accept(session, SessionEvent.Connected, null));
+            Assert.IsTrue(device.Connected);
+        }
+        finally
+        {
+            await device.DisconnectAsync();
+        }
+        Assert.AreSame(session.StopAsync(), device.DisconnectAsync());
+        Assert.IsTrue(session.Token.IsCancellationRequested);
+        Assert.IsNull(session.Network);
+        Assert.IsFalse(device.Accept(session, SessionEvent.Connected, null));
+        Assert.IsFalse(device.Connected);
+        Assert.IsNull(device.Session);
+        Assert.AreEqual(HostPower.Ready, device.Power);
+        Assert.AreEqual(-1, device.Standby());
+        var replacement = device.Begin(timeout.Token);
+        try
+        {
+            Assert.IsFalse(device.Accept(session, SessionEvent.Ended, null));
+            Assert.AreSame(replacement, device.Current);
+            Assert.IsFalse(replacement.Startup.IsCompleted);
+        }
+        finally
+        {
+            await device.DisconnectAsync();
+        }
+        Assert.IsTrue(replacement.Startup.IsCanceled);
+    }
+
+    [TestMethod]
+    public async Task StoppingBeforeVideoHeaderRejectsLateFramesAndAllowsAnotherSession()
+    {
+        var failures = new List<string>();
+        await using var session = new StreamingSession(CancellationToken.None);
+        Assert.IsNull(session.Video);
+        session.StartVideo(
+            1,
+            60,
+            false,
+            (_, _) => Assert.Fail("Unexpected resize"),
+            () => Assert.Fail("Unexpected presentation"),
+            failures.Add);
+        var video = session.Video;
+        Assert.IsNotNull(video);
+        var stop = session.StopAsync();
+        var decoderStop = video.StopAsync();
+        Assert.AreSame(decoderStop, video.StopAsync());
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsTrue(decoderStop.IsCompletedSuccessfully);
+        Assert.IsNull(session.Video);
+        var late = video.Callback([1], 0, 0, 0);
+        Assert.IsFalse(late.Accepted);
+        Assert.IsNull(late.Failure);
+        var malformed = video.Callback([], 0, 0, 0);
+        Assert.IsFalse(malformed.Accepted);
+        Assert.IsNull(malformed.Failure);
+        Assert.AreEqual(0, video.Pending);
+        Assert.AreEqual(0, failures.Count);
+
+        await using var next = new StreamingSession(CancellationToken.None);
+        next.StartVideo(1, 60, false, (_, _) => { }, () => { }, failures.Add);
+        Assert.IsNotNull(next.Video);
+        Assert.AreNotSame(video.Receiver, next.Video.Receiver);
+        await next.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
+    public async Task RejectedVideoKeepsFirstFailureWithoutRepeatedNotifications()
+    {
+        var failures = new List<string>();
+        await using var video = new WindowsVideoSession(
+            1,
+            60,
+            false,
+            (_, _) => Assert.Fail("Unexpected resize"),
+            () => Assert.Fail("Unexpected presentation"),
+            failures.Add);
+
+        var invalid = video.Callback([1], 1920, 0, 1);
+        Assert.IsFalse(invalid.Accepted);
+        Assert.IsNotNull(invalid.Failure);
+        StringAssert.Contains(invalid.Failure, "1920×0");
+        var next = video.Callback([1], 0, 0, 1);
+        Assert.IsFalse(next.Accepted);
+        Assert.AreEqual(invalid.Failure, next.Failure);
+        Assert.AreEqual(invalid.Failure, failures.Single());
+        Assert.AreEqual(0, video.Pending);
+        await video.StopAsync();
+    }
+
+    [TestMethod]
+    public async Task CancelBeforeStartupReleasesPartialResources()
+    {
+        using var cancel = new CancellationTokenSource();
+        await using var session = new StreamingSession(cancel.Token);
+        session.CreateRemote("test", 1);
+        cancel.Cancel();
+        Assert.ThrowsExactly<OperationCanceledException>(() => session.CreateRemote("test", 1));
+
+        var stopping = session.StopAsync();
+        Assert.AreSame(stopping, session.StopAsync());
+        await stopping;
+        Assert.IsNull(session.Remote);
+        Assert.IsTrue(session.Startup.IsCanceled);
+        Assert.IsFalse(session.TryReportStartup(SessionEvent.Connected, null));
+    }
+
+    [TestMethod]
+    public async Task StartupIgnoresProgressAndKeepsTheFirstOutcome()
+    {
+        await using var session = new StreamingSession(CancellationToken.None);
+        Assert.IsFalse(session.TryReportStartup(SessionEvent.ConnectingData, null));
+        Assert.IsFalse(session.TryReportStartup(SessionEvent.AudioReady, null));
+        Assert.IsFalse(session.Startup.IsCompleted);
+
+        Assert.IsTrue(session.TryReportStartup(SessionEvent.StartFailed, "控制连接未就绪"));
+        Assert.IsFalse(session.TryReportStartup(SessionEvent.Ended, "连接结束"));
+        await session.StopAsync();
+        var result = await session.Startup;
+        Assert.AreEqual(SessionEvent.StartFailed, result.Kind);
+        Assert.AreEqual("控制连接未就绪", result.Detail);
+    }
+
+    [TestMethod]
+    public async Task PinPromptEndsAutomaticStartupWithoutSuppressingConnection()
+    {
+        await using var session = new StreamingSession(CancellationToken.None);
+        Assert.IsTrue(session.TryReportStartup(SessionEvent.Pin, null));
+        Assert.IsFalse(session.TryReportStartup(SessionEvent.Pin, "incorrect"));
+        Assert.IsFalse(session.TryReportStartup(SessionEvent.Connected, null));
+        Assert.AreEqual(SessionEvent.Pin, (await session.Startup).Kind);
+    }
+
+    [TestMethod]
     public async Task SessionNegotiationAndControlLoopback()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
@@ -324,7 +493,13 @@ public sealed class SessionChecks
         static void Check(int command, byte flags, byte index, int expectedType, string expectedPayload)
         {
             Span<byte> output = stackalloc byte[16];
-            int result = ControlCommands.Write((ControlCommands.Command)command, (ControlCommands.Features)flags, index, output, out int type, out int length);
+            int result = ControlProtocol.Write(
+                (ControlProtocol.Command)command,
+                (ControlProtocol.Features)flags,
+                index,
+                output,
+                out int type,
+                out int length);
             if (
                 type != expectedType
                 || result != (expectedType == 0 ? 0 : 1)
@@ -359,7 +534,13 @@ public sealed class SessionChecks
         Span<byte> small = stackalloc byte[1] { 0x55 };
         try
         {
-            ControlCommands.Write(ControlCommands.Command.Home, ControlCommands.Features.None, 0, small, out _, out _);
+            ControlProtocol.Write(
+                ControlProtocol.Command.Home,
+                ControlProtocol.Features.None,
+                0,
+                small,
+                out _,
+                out _);
             throw new InvalidDataException("Short control output accepted");
         }
         catch (ArgumentException) { }

@@ -370,8 +370,7 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
             route.Connect(targets.FirstOrDefault(c => c.Type != "LOCAL")?.Address ?? targets[0].Address);
             var ip = ((IPEndPoint)route.LocalEndPoint!).Address;
             var advertised = new List<object>();
-            int count = BindingCount;
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < BindingCount; i++)
             {
                 var socket = Udp();
                 try
@@ -500,8 +499,9 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
                 var server = new IPEndPoint(ip, port);
                 var request = StunRequest();
                 await socket.SendToAsync(request, SocketFlags.None, server, timeout.Token);
-                while (!timeout.IsCancellationRequested)
+                while (true)
                 {
+                    timeout.Token.ThrowIfCancellationRequested();
                     var result = await socket.ReceiveFromAsync(buffer, SocketFlags.None, new IPEndPoint(IPAddress.Any, 0), timeout.Token);
                     if (
                         result.RemoteEndPoint.Equals(server)
@@ -548,7 +548,8 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
                 if (account != expectedAccount.ToString(CultureInfo.InvariantCulture))
                     throw new InvalidDataException("PSN 会话账号与当前配置不一致。");
                 stage(phase = 2);
-                deadline.CancelAfter(30000);
+                // PS5 can take more than 30 seconds to join the session from rest mode.
+                deadline.CancelAfter(TimeSpan.FromSeconds(ps5 ? 60 : 30));
                 await StartAsync(ps5, ct);
                 stage(phase = 3);
                 deadline.CancelAfter(90000);
@@ -791,7 +792,8 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
         var requests = targets.ToDictionary(c => c.Address, c => Packet(self, peer, RandomNumberGenerator.GetBytes(5)));
         var replied = new HashSet<IPEndPoint>();
         var confirmed = new HashSet<IPEndPoint>();
-        int received = 0,
+        int sent = 0,
+            received = 0,
             recognized = 0;
         byte[] buf = new byte[2048];
         for (int attempt = 0; attempt < 20; attempt++)
@@ -801,6 +803,7 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
                 try
                 {
                     await socket.SendToAsync(request, SocketFlags.None, ep, ct);
+                    sent++;
                 }
                 catch (SocketException ex) when (Transient(ex)) { }
             }
@@ -841,7 +844,7 @@ internal sealed class PsnPunch(string token, int bindings) : IAsyncDisposable
             }
             ct.ThrowIfCancellationRequested();
         }
-        throw new TimeoutException($"PSN UDP: received={received} recognized={recognized} requests={replied.Count} responses={confirmed.Count}");
+        throw new TimeoutException($"PSN UDP: stun={binding.External != null} targets={targets.Length} sent={sent} received={received} recognized={recognized} requests={replied.Count} responses={confirmed.Count}");
     }
 
     internal static byte[] StunRequest()

@@ -12,7 +12,18 @@ using Step = ChikaiSharp.Services.LocalSession.Step;
 
 namespace ChikaiSharp.Services;
 
-internal sealed class LanStream(LocalControl control, LanControl ctrl, bool ps5, int resolution, int fps, int bitrate, bool requestIdr, VideoPacketReceiver receiver, WindowsVideoSession.Sample? video, Action<int, ReadOnlySpan<byte>, int> device, Action<int, string?> status, PsnSession? remote = null) : IDisposable
+internal sealed class LanStream(
+    LocalControl control,
+    LanControl ctrl,
+    bool ps5,
+    int resolution,
+    int fps,
+    int bitrate,
+    bool requestIdr,
+    (VideoPacketReceiver Receiver, WindowsVideoSession.Sample Submit)? video,
+    Action<int, ReadOnlySpan<byte>, int> device,
+    Action<int, string?> status,
+    PsnSession? remote = null) : IDisposable
 {
     private readonly CancellationTokenSource stop = new();
     private readonly KeyframeRecovery recovery = new();
@@ -230,56 +241,81 @@ internal sealed class LanStream(LocalControl control, LanControl ctrl, bool ps5,
         }
     }
 
-    private void Submit(ReadOnlySpan<byte> sample, uint width = 0, uint height = 0)
-    {
-        if (video!(sample, width, height, Codec) == 0)
-            throw new IOException("视频解码器拒绝接收帧。");
-    }
-
     private void Av(LanAv packet)
     {
         if (!packet.Video)
         {
             int sources = packet.Fec & 15;
-            if (
-                packet.Codec != 5
+            if (packet.Codec != 5
                 || sources + ((packet.Fec >> 4) & 15) != packet.Total
-                || (packet.Fec >> 8) * packet.Total != packet.Data.Length
-            )
+                || (packet.Fec >> 8) * packet.Total != packet.Data.Length)
                 throw new InvalidDataException("音频布局无效。");
+
             if (!packet.Haptics && sources > 0)
                 udp.Stats.Audio(packet.FrameIndex, sources);
+
             device(packet.Haptics ? 3 : 2, packet.Data, packet.FrameIndex << 16 | packet.Fec);
             return;
         }
-        if (video == null || (uint)packet.Profile >= profiles.Length)
+
+        if (video is not { } output ||
+            (uint)packet.Profile >= profiles.Length ||
+            stop.IsCancellationRequested ||
+            Volatile.Read(ref phase) < 0)
             return;
+
         if (VideoFilter != null && !VideoFilter(packet))
             return;
-        var result = receiver.Push(packet.FrameIndex, packet.Profile, packet.UnitIndex, packet.Total, packet.Fec, packet.Data, out int received, out int missing);
+
+        bool Submit(ReadOnlySpan<byte> sample, uint width = 0, uint height = 0)
+        {
+            var (Accepted, Failure) = output.Submit(sample, width, height, Codec);
+            if (Failure != null && !stop.IsCancellationRequested)
+                Fail(Failure);
+
+            return Accepted;
+        }
+
+        var receiver = output.Receiver;
+        var result = receiver.Push(
+            packet.FrameIndex,
+            packet.Profile,
+            packet.UnitIndex,
+            packet.Total,
+            packet.Fec,
+            packet.Data,
+            out int received,
+            out int missing);
         if (received + missing != 0)
             udp.Stats.Video(received, missing);
+
         if (result != VideoPacketReceiver.Result.Ready)
             return;
+
         if (profile != packet.Profile)
         {
             var header = profiles[packet.Profile];
-            Submit(header.VideoHeader.Span, header.Width, header.Height);
+            if (!Submit(header.VideoHeader.Span, header.Width, header.Height))
+                return;
             profile = packet.Profile;
         }
+
         var data = receiver.Buffer.AsSpan(0, receiver.FrameLength);
         bytes += data.Length;
-        double elapsed = Stopwatch.GetElapsedTime(since).TotalSeconds;
+
+        var elapsed = Stopwatch.GetElapsedTime(since).TotalSeconds;
         if (elapsed >= 1)
         {
             Volatile.Write(ref bitrateMbps, bytes * 8e-6 / elapsed);
             bytes = 0;
             since = Stopwatch.GetTimestamp();
         }
+
         int gap = last < 0 ? 0 : unchecked((ushort)(packet.FrameIndex - last - 1));
         bool intra = requestIdr && IsIntra(data, Codec);
         if (gap > 0)
             Interlocked.Add(ref lost, gap);
+
         // A correctly assembled dependent picture is still unusable until the decoder has a reference.
         // Advance the damage range from the last submitted picture, not the last received picture.
         if (submitted >= 0 && unchecked((ushort)(packet.FrameIndex - submitted)) > 1 && !intra)
@@ -297,10 +333,12 @@ internal sealed class LanStream(LocalControl control, LanControl ctrl, bool ps5,
             media!.SendMessage(MediaMessages.RequestIdr.ToArray(), 2);
             KeyframeRequested?.Invoke();
         }
+
         if (action != KeyframeRecovery.Action.Pass)
             return;
-        Submit(data);
-        submitted = packet.FrameIndex;
+
+        if (Submit(data))
+            submitted = packet.FrameIndex;
     }
 
     internal ulong Lost => (ulong)Interlocked.Read(ref lost);
@@ -310,20 +348,6 @@ internal sealed class LanStream(LocalControl control, LanControl ctrl, bool ps5,
     internal Func<LanAv, bool>? VideoFilter { get; init; }
 
     internal Action? KeyframeRequested { get; init; }
-
-    internal int Command(LanControl.UiCommand command, ReadOnlySpan<byte> payload = default)
-    {
-        try
-        {
-            ctrl.Command((int)command, payload);
-            return 0;
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-        {
-            Trace.WriteLine($"LAN command {command}: {ex.GetType().Name}");
-            return -1;
-        }
-    }
 
     internal int Microphone(byte[] packet, int length)
     {
@@ -461,7 +485,6 @@ internal sealed class LanStream(LocalControl control, LanControl ctrl, bool ps5,
         outbound?.Dispose();
         inbound?.Dispose();
         exchange.Dispose();
-        ctrl.Dispose();
         stop.Dispose();
     }
 }

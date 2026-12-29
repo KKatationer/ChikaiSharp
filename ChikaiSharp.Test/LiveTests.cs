@@ -41,11 +41,13 @@ public sealed class LiveTests
                 Assert.AreEqual(0, LiveVideoProbe.Run(["--live-ps5", "--check-frame-gap"]));
                 return;
             case "lan":
+            case "lan-wake":
             case "lan-hevc":
             case "lan-hdr10":
             case "audio":
             case "interrupt":
             case "psn":
+            case "psn-standby":
             case "psn-retry":
                 RunWindow(scenario);
                 return;
@@ -168,8 +170,11 @@ public sealed class LiveTests
 
     private static void RunWindow(string scenario)
     {
-        Application.ResourceAssembly = typeof(App).Assembly;
-        var app = new ProbeApplication { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var app = new App
+        {
+            OpenMainWindowOnStartup = false,
+            ShutdownMode = ShutdownMode.OnExplicitShutdown,
+        };
         app.InitializeComponent();
         var task = app.Dispatcher.InvokeAsync(() => ObserveAsync(scenario)).Task.Unwrap();
         _ = task.ContinueWith(_ => app.Dispatcher.InvokeAsync(app.Shutdown), TaskScheduler.Default);
@@ -179,12 +184,12 @@ public sealed class LiveTests
 
     private static async Task ObserveAsync(string scenario)
     {
-        bool psn = scenario is "psn" or "psn-retry";
+        bool psn = scenario is "psn" or "psn-retry" or "psn-standby";
         bool audio = psn || scenario == "audio";
         var codec = scenario switch
         {
             "lan-hdr10" => WindowsCodec.Hdr10,
-            "interrupt" or "lan" => WindowsCodec.H264,
+            "interrupt" or "lan" or "lan-wake" => WindowsCodec.H264,
             _ => WindowsCodec.Hevc,
         };
         var settings = new VideoSettings("1080p", 60, 0, codec switch
@@ -200,7 +205,9 @@ public sealed class LiveTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
             var (profile, host) = psn
                 ? await RemoteTarget(timeout.Token)
-                : await Task.Run(() => LiveVideoProbe.ReadyConsole(timeout.Token));
+                : await Task.Run(() => LiveVideoProbe.ReadyConsole(timeout.Token, scenario == "lan-wake" && cycle == 1));
+            bool waking = !psn && host.Power == HostPower.Standby;
+            bool wakeSent = false;
             var window = new StreamWindow(profile, host, psn ? host.Remote : null, playbackOverride: settings, includeAudio: audio, udpBindings: scenario == "psn-retry" ? 4 : null)
             {
                 ShowActivated = false,
@@ -208,6 +215,9 @@ public sealed class LiveTests
                 Height = 540,
                 IsHitTestVisible = false,
             };
+            window.PowerChangeSent += () => wakeSent = true;
+            int lastStage = 0;
+            window.ConnectionStage += stage => lastStage = stage;
             if (cycle == 0)
                 window.ConnectionStage += stage =>
                 {
@@ -218,8 +228,10 @@ public sealed class LiveTests
             window.PresentationCompleted += () => times.Add(Stopwatch.GetTimestamp());
             bool closed = false;
             window.Closed += (_, _) => closed = true;
-            int seconds = cycle == 1 && scenario != "interrupt" ? 60 : 5;
+            int seconds = cycle == 1 && scenario is not ("interrupt" or "psn-standby") ? 60 : 5;
             long start = Stopwatch.GetTimestamp();
+            VideoPacketReceiver? lastReceiver = null;
+            ulong lastLost = 0;
             try
             {
                 window.Show();
@@ -230,7 +242,13 @@ public sealed class LiveTests
                     )
                 )
                 {
-                    Assert.IsTrue(Stopwatch.GetElapsedTime(start).TotalSeconds < seconds + (psn ? 150 : 20), "Stream timeout");
+                    if (psn && window.Receiver is { } current)
+                    {
+                        lastReceiver = current;
+                        lastLost = window.Lost;
+                    }
+                    int startupSeconds = psn ? 150 : waking ? 100 : 20;
+                    Assert.IsTrue(Stopwatch.GetElapsedTime(start).TotalSeconds < seconds + startupSeconds, "Stream timeout");
                     await Task.Delay(100);
                 }
                 if (cycle == 0)
@@ -238,8 +256,23 @@ public sealed class LiveTests
                     Assert.IsTrue(window.Canceled && closed && times.Count == 0 && window.Released);
                     continue;
                 }
-                Assert.IsFalse(closed, "Stream ended too early");
+                Assert.IsFalse(closed, $"Stream ended too early: cycle={cycle} stage={lastStage} frames={times.Count} canceled={window.Canceled} reason={window.EndMessage}");
+                if (waking)
+                {
+                    Assert.IsTrue(wakeSent, "Expected a wake request before streaming.");
+                    Console.WriteLine("Standby → wake → streaming");
+                }
                 Assert.AreEqual(psn, window.RemoteReady);
+                if (scenario == "psn-standby")
+                {
+                    Assert.IsNotNull(window.Session);
+                    var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    window.Closed += (_, _) => disconnected.TrySetResult();
+                    Assert.AreEqual(0, window.Session.Command(LanControl.UiCommand.Standby));
+                    Console.WriteLine("PSN standby command sent");
+                    await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                    return;
+                }
                 Assert.AreEqual(codec, window.Codec);
                 Assert.AreEqual((1920u, 1080u), window.Resolution);
                 Assert.IsTrue(window.Receiver is { Invalid: 0, Failures: 0 } receiver && receiver.Frames >= seconds * 30);
@@ -275,6 +308,8 @@ public sealed class LiveTests
             }
             finally
             {
+                if (psn && (window.Receiver ?? lastReceiver) is { } video)
+                    Console.WriteLine($"cycle={cycle} presented={times.Count} receivedFrames={video.Frames} packets={video.Packets} lost={(closed ? lastLost : window.Lost)} invalid={video.Invalid} failures={video.Failures} restored={video.Restored} late={video.Late} duplicates={video.Duplicates}");
                 if (!closed)
                     window.Close();
                 await window.Stopped.WaitAsync(TimeSpan.FromSeconds(15));

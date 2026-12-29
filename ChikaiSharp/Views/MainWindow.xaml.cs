@@ -1,4 +1,3 @@
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Controls;
@@ -14,9 +13,8 @@ namespace ChikaiSharp.Views;
 public partial class MainWindow : Window
 {
     private readonly MainWindowViewModel viewModel;
-    private readonly List<ConsoleDiscovery> services = [];
-    private readonly SortedDictionary<int, List<FoundHost>> networks = [];
-    private int generation;
+    private DiscoverySession? discovery;
+
     private Profile profile => viewModel.Profile;
     private ConsoleEntry? Selected => viewModel.SelectedHost;
 
@@ -227,7 +225,7 @@ public partial class MainWindow : Window
         bool accepted;
         try
         {
-            if (target.Address.Length > 0 && services.Count == 0)
+            if (target.Address.Length > 0 && discovery == null)
             {
                 try
                 {
@@ -247,62 +245,18 @@ public partial class MainWindow : Window
 
     private void StartDiscovery()
     {
-        int current = ++generation;
-        SocketException? Start(int index, string? address, ConsoleEntry? manual = null)
-        {
-            void Changed(List<FoundHost> hosts)
+        if (discovery != null)
+            return;
+
+        var session = new DiscoverySession(
+            action => Dispatcher.BeginInvoke(action),
+            hosts =>
             {
-                var snapshot = hosts;
-                if (manual != null)
-                    snapshot = snapshot
-                        .Where(h => h.Mac == manual.Mac && h.Ps5 == manual.Ps5)
-                        .Select(h => h with { Address = manual.Address })
-                        .ToList();
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (current != generation)
-                        return;
-                    networks[index] = snapshot;
-                    viewModel.Discovered = networks
-                        .Values.SelectMany(hosts => hosts)
-                        .DistinctBy(host => host.Mac.Length == 0 ? host.Address : host.Mac)
-                        .ToList();
-                    Guard(viewModel.Reload);
-                });
-            }
-            try
-            {
-                services.Add(new ConsoleDiscovery(address, Changed));
-                return null;
-            }
-            catch (SocketException ex)
-            {
-                return ex;
-            }
-        }
-        var ipv4Error = Start(0, null);
-        foreach (var manual in profile.Consoles([]).Where(h => h.Registered && h.ManualIndex > 0))
-            Start(-manual.ManualIndex, manual.Address, manual);
-        foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (
-                adapter.OperationalStatus != OperationalStatus.Up
-                || !adapter.SupportsMulticast
-                || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback
-                || !adapter.Supports(NetworkInterfaceComponent.IPv6)
-            )
-                continue;
-            try
-            {
-                if (adapter.GetIPProperties().GetIPv6Properties()?.Index is > 0 and var index)
-                    Start(index, $"ff02::1%{index}");
-            }
-            catch (NetworkInformationException)
-            { /* The adapter was removed. */
-            }
-        }
-        if (services.Count == 0 && ipv4Error != null)
-            throw ipv4Error;
+                viewModel.Discovered = hosts;
+                Guard(viewModel.Reload);
+            });
+        session.Start(profile.Consoles([]));
+        discovery = session;
         viewModel.Status = "正在发现局域网内的 PS4 和 PS5。";
     }
 
@@ -318,11 +272,8 @@ public partial class MainWindow : Window
 
     private void StopDiscovery()
     {
-        generation++;
-        foreach (var service in services)
-            service.Dispose();
-        services.Clear();
-        networks.Clear();
+        discovery?.Dispose();
+        discovery = null;
         viewModel.Discovered.Clear();
     }
 
@@ -347,7 +298,6 @@ public partial class MainWindow : Window
             else
             {
                 StopDiscovery();
-                viewModel.Discovered.Clear();
                 viewModel.Reload();
                 viewModel.Status = "自动发现已暂停。";
             }
@@ -671,7 +621,7 @@ public partial class MainWindow : Window
         bool pausedDiscovery = false;
         void PauseDiscovery()
         {
-            if (services.Count == 0)
+            if (discovery == null)
                 return;
             StopDiscovery();
             pausedDiscovery = true;

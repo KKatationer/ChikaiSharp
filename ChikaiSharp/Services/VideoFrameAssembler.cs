@@ -1,12 +1,9 @@
-
 using System.Buffers.Binary;
 
 namespace ChikaiSharp.Services;
 
 internal static class VideoFrameAssembler
 {
-    // Slots are already indexed by the receiver. Zero length means an erased unit.
-    // The buffer is scratch space, including on failure; only a positive result is usable.
     internal static int Assemble(Span<byte> buffer, ReadOnlySpan<int> lengths, int sources, int size, int stride, out int restored)
     {
         restored = 0;
@@ -61,8 +58,6 @@ internal static class VideoFrameAssembler
         return written;
     }
 
-    // Jerasure cauchy_original_coding_matrix(k, m, 8). Solve only for absent sources,
-    // using the selected parity slots as the right-hand sides of the equations.
     private static bool Recover(Span<byte> buffer, ReadOnlySpan<int> lengths, int sources, int size, int stride, int count)
     {
         Span<int> missing = stackalloc int[count];

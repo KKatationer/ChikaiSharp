@@ -16,6 +16,28 @@ public sealed class PsnTests
         Enumerable.Range(start, 16).Select(i => (byte)i).ToArray();
 
     [TestMethod]
+    public void CandidatesKeepDistinctEndpointsInOfferOrder()
+    {
+        var candidates = JsonSerializer.Deserialize<JsonElement>("""
+            [{"type":"LOCAL","addr":"192.0.2.2","port":9303},
+             {"type":"STUN","addr":"192.0.2.1","port":28438},
+             {"type":"STATIC","addr":"192.0.2.1","port":9303}]
+            """);
+        CollectionAssert.AreEqual(new[] { "LOCAL", "STUN", "STATIC" }, PsnPunch.Candidates(candidates).Select(c => c.Type).ToArray());
+    }
+
+    [TestMethod]
+    public void CandidatesKeepFirstTypeForDuplicateEndpoint()
+    {
+        var candidates = JsonSerializer.Deserialize<JsonElement>("""
+            [{"type":"STUN","addr":"192.0.2.1","port":9303},
+             {"type":"STATIC","addr":"192.0.2.1","port":9303},
+             {"type":"DERIVED","addr":"192.0.2.1","port":9304}]
+            """);
+        CollectionAssert.AreEqual(new[] { "STUN", "DERIVED" }, PsnPunch.Candidates(candidates).Select(c => c.Type).ToArray());
+    }
+
+    [TestMethod]
     public void ValidateCandidateIdentityAndStunTransaction()
     {
         var source = new PsnIdentity(0x1234, Enumerable.Repeat((byte)1, 20).ToArray());

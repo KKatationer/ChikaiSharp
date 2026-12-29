@@ -81,6 +81,43 @@ public sealed class DeviceTests
     }
 
     [TestMethod]
+    [DataRow(true, 20)]
+    [DataRow(false, 19)]
+    public void MutingClearsMicrophoneHistoryWithoutResettingSequence(bool ps5, int headerSize)
+    {
+        var packets = new List<byte[]>();
+        int Send(byte[] packet, int length)
+        {
+            packets.Add(packet[..length]);
+            return 0;
+        }
+
+        using var audio = new WindowsAudio(
+            "",
+            9600,
+            false,
+            6,
+            30,
+            ps5,
+            Send,
+            message => Assert.Fail(message));
+        var frame = new byte[PacketSize];
+        Array.Fill(frame, (byte)1);
+        Assert.AreEqual(0, audio.send(frame, frame.Length));
+        Array.Fill(frame, (byte)2);
+        Assert.AreEqual(0, audio.send(frame, frame.Length));
+        Assert.IsTrue(audio.Microphone(false, null));
+        Array.Fill(frame, (byte)3);
+        Assert.AreEqual(0, audio.send(frame, frame.Length));
+
+        Assert.AreEqual(3, packets.Count);
+        Assert.AreEqual(headerSize + 3 * PacketSize, packets[2].Length);
+        Assert.AreEqual((ushort)2, BinaryPrimitives.ReadUInt16BigEndian(packets[2].AsSpan(1)));
+        Assert.IsFalse(packets[1].AsSpan(headerSize + PacketSize).ContainsAnyExcept((byte)1));
+        Assert.IsFalse(packets[2].AsSpan(headerSize).ContainsAnyExcept((byte)3));
+    }
+
+    [TestMethod]
     public void CaptureJoinsPartialFramesWithoutOpeningMicrophone()
     {
         using var sent = new ManualResetEventSlim();

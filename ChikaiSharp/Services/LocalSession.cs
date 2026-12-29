@@ -1,3 +1,4 @@
+using ChikaiSharp.Models;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
@@ -19,6 +20,16 @@ internal sealed class LocalSession : IDisposable
     private bool disposed;
     private long nextReport;
 
+    private LanStream? Stream { get; init; }
+
+    private LanControl? Commands { get; init; }
+
+    internal LocalControl Control => control;
+
+    internal double Bitrate => Stream?.Bitrate ?? 0;
+
+    internal ulong Lost => Stream?.Lost ?? 0;
+
     internal int FeedbackPackets
     {
         get; private set;
@@ -34,21 +45,15 @@ internal sealed class LocalSession : IDisposable
         get; private set;
     }
 
-    internal delegate int Invoke(Step step, ReadOnlySpan<byte> data, int value);
-
-    internal LocalSession(Invoke invoke, LocalControl control, bool ps5, double lossLimit)
+    private int Call(Step step, int value = 0)
     {
-        this.invoke = invoke;
-        this.control = control;
-        this.lossLimit = lossLimit;
-        feedback = new ControllerFeedback(ps5);
-        control.Datagrams.Feedback = feedback;
-        worker = Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        return invoke(step, [], value);
     }
 
-    private int Call(Step step, int value = 0) => invoke(step, [], value);
-
-    private int Send(Step step, ReadOnlySpan<byte> packet) => invoke(step, packet, 0);
+    private int Send(Step step, ReadOnlySpan<byte> packet)
+    {
+        return invoke(step, packet, 0);
+    }
 
     private void Require(Step step, int value = 0)
     {
@@ -228,6 +233,110 @@ internal sealed class LocalSession : IDisposable
         }
     }
 
+    private static void ReleaseChannels(LocalControl channel, LanControl? commands, LanStream? stream)
+    {
+        using var ownedChannel = channel;
+        using var ownedCommands = commands;
+        stream?.Dispose();
+    }
+
+    internal static LocalSession Open(
+        LocalSessionRequest request,
+        byte[] registration,
+        byte[] key,
+        bool ps5,
+        VideoSettings settings,
+        SessionOptions options,
+        WindowsVideoSession? video,
+        Action<int, ReadOnlySpan<byte>, int> output,
+        Action<int, string?> notify,
+        PsnSession? remote)
+    {
+        var channel = new LocalControl(request.Address)
+        {
+            PromptPin = retry => notify((int)SessionEvent.Pin, retry ? "incorrect" : null),
+        };
+        LanControl? commands = null;
+        LanStream? stream = null;
+        try
+        {
+            remote?.Attach(channel);
+            commands = new LanControl(channel, request.Target, request.Nonce, registration, key, notify)
+            {
+                Codec = settings.Codec switch
+                {
+                    "h265_hdr" => 2,
+                    "h265" => 1,
+                    _ => 0,
+                },
+            };
+            int resolution = Array.IndexOf(VideoSettings.Resolutions, settings.Resolution) + 1;
+            stream = new LanStream(
+                channel,
+                commands,
+                ps5,
+                resolution,
+                settings.FPS,
+                settings.Rate,
+                options.RequestIdr,
+                video == null ? null : (video.Receiver, video.Callback),
+                output,
+                notify,
+                remote);
+            return new LocalSession(stream.Invoke, channel, ps5, options.Loss)
+            {
+                Stream = stream,
+                Commands = commands,
+            };
+        }
+        catch
+        {
+            ReleaseChannels(channel, commands, stream);
+            throw;
+        }
+    }
+
+    internal LocalSession(Invoke invoke, LocalControl control, bool ps5, double lossLimit)
+    {
+        this.invoke = invoke;
+        this.control = control;
+        this.lossLimit = lossLimit;
+        feedback = new ControllerFeedback(ps5);
+        control.Datagrams.Feedback = feedback;
+        worker = Task.Factory.StartNew(
+            Run,
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+    }
+
+    internal int Microphone(byte[] packet, int length)
+    {
+        return Stream?.Microphone(packet, length) ?? -1;
+    }
+
+    internal void Submit(in ControllerFeedback.State state)
+    {
+        if (feedback.Update(state))
+            control.Datagrams.Changed.Set();
+    }
+
+    internal int Command(LanControl.UiCommand command, ReadOnlySpan<byte> payload = default)
+    {
+        if (Commands == null)
+            return -1;
+        try
+        {
+            Commands.Command((int)command, payload);
+            return 0;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            Trace.WriteLine($"LAN command {command}: {ex.GetType().Name}");
+            return -1;
+        }
+    }
+
     public void Dispose()
     {
         lock (lifetime)
@@ -243,9 +352,20 @@ internal sealed class LocalSession : IDisposable
                 control.Datagrams.Changed.Set();
             }
         }
-        worker.GetAwaiter().GetResult();
-        stop.Dispose();
+        try
+        {
+            worker.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            stop.Dispose();
+            // Only Open owns the channels; injected workers borrow them.
+            if (Stream != null)
+                ReleaseChannels(control, Commands, Stream);
+        }
     }
+
+    internal delegate int Invoke(Step step, ReadOnlySpan<byte> data, int value);
 
     internal enum Step
     {

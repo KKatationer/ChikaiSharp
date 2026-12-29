@@ -1,10 +1,9 @@
-
-using System.Buffers.Binary;
-using System.Security.Cryptography;
 using Org.BouncyCastle.Crypto.Engines;
 using Org.BouncyCastle.Crypto.Macs;
 using Org.BouncyCastle.Crypto.Modes;
 using Org.BouncyCastle.Crypto.Parameters;
+using System.Buffers.Binary;
+using System.Security.Cryptography;
 
 namespace ChikaiSharp.Services;
 
@@ -13,7 +12,7 @@ internal sealed class LanCipher : IDisposable
     private readonly Aes aes = Aes.Create();
     private readonly UInt128 iv;
     private readonly byte[] macBase;
-    private readonly object gate = new object();
+    private readonly Lock gate = new();
 
     internal LanCipher(int index, byte[] handshakeKey, byte[] secret)
     {

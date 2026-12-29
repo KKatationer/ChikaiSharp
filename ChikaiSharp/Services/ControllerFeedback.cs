@@ -1,4 +1,3 @@
-
 using System.Buffers.Binary;
 
 namespace ChikaiSharp.Services;
@@ -69,11 +68,14 @@ internal sealed class ControllerFeedback(bool ps5)
             0x91,
             0x8e,
         ];
+
     private static ReadOnlySpan<int> RepeatAt => [20, 50, 100, 200];
-    private readonly object gate = new object();
-    private State previous = State.Idle;
+
+    private readonly Lock gate = new();
     private readonly List<byte[]> history = new List<byte[]>(9);
     private readonly Queue<byte[]> queue = new Queue<byte[]>(64);
+
+    private State previous = State.Idle;
     private byte[]? last;
     private ushort stateSequence;
     private ushort historySequence;
@@ -81,6 +83,7 @@ internal sealed class ControllerFeedback(bool ps5)
     private long nextState;
     private int repeat;
     private bool changed;
+
     internal int Dropped
     {
         get; private set;
@@ -171,7 +174,6 @@ internal sealed class ControllerFeedback(bool ps5)
         queue.Enqueue(packet);
     }
 
-    // A retry must reproduce the original state and sequence number.
     internal int Next(Span<byte> packet, long now, out long due)
     {
         lock (gate)

@@ -148,7 +148,9 @@ internal sealed class LiveVideoProbe : HwndHost
             throw new InvalidOperationException("Incomplete video output");
     }
 
-    internal static (Profile Profile, ConsoleEntry Host) ReadyConsole(CancellationToken cancel)
+    internal static (Profile Profile, ConsoleEntry Host) ReadyConsole(
+        CancellationToken cancel,
+        bool allowStandby = false)
     {
         var profile = new Profile();
         var targets = profile
@@ -158,7 +160,7 @@ internal sealed class LiveVideoProbe : HwndHost
         if (targets.Count != 1 || !IPAddress.TryParse(targets[0].Address, out var ip))
             throw new InvalidOperationException("Expected one registered PS5 with a saved IP address.");
         var host = targets[0];
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ready = new TaskCompletionSource<HostPower>(TaskCreationOptions.RunContinuationsAsynchronously);
         using (var discovery = new ConsoleDiscovery(host.Address, hosts =>
         {
             foreach (var found in hosts)
@@ -170,8 +172,8 @@ internal sealed class LiveVideoProbe : HwndHost
                     || !peer.Equals(ip)
                 )
                     continue;
-                if (found.Power == HostPower.Ready)
-                    ready.TrySetResult();
+                if (found.Power == HostPower.Ready || (allowStandby && found.Power == HostPower.Standby))
+                    ready.TrySetResult(found.Power);
                 else if (found.Power == HostPower.Standby)
                     ready.TrySetException(new InvalidOperationException("Registered PS5 is in standby."));
             }
@@ -179,17 +181,14 @@ internal sealed class LiveVideoProbe : HwndHost
         {
             try
             {
-                ready.Task.WaitAsync(TimeSpan.FromSeconds(12), cancel).GetAwaiter().GetResult();
+                var power = ready.Task.WaitAsync(TimeSpan.FromSeconds(12), cancel).GetAwaiter().GetResult();
+                return (profile, host with { Power = power });
             }
             catch (TimeoutException ex)
             {
                 throw new TimeoutException("No matching PS5 ready response from saved address.", ex);
             }
         }
-        return (profile, host with
-        {
-            Power = HostPower.Ready
-        });
     }
 
     private static int Connect(nint window, bool recovery, bool forceGap, CancellationToken cancel)
@@ -214,12 +213,12 @@ internal sealed class LiveVideoProbe : HwndHost
         WindowsVideoSession.Sample receive = (data, _, _, _) =>
         {
             if (lifetime.IsCancellationRequested)
-                return 0;
+                return (false, null);
             if (data.Length is 0 or > 4194304 || queue.Count >= queue.BoundedCapacity)
             {
                 Interlocked.Increment(ref rejected);
                 lifetime.Cancel();
-                return 0;
+                return (false, "视频探针收到无效帧或队列已满。");
             }
             var bytes = data.ToArray();
             if (recovery && requestedAt != 0 && recoverySample == null && HasIdr(bytes))
@@ -228,10 +227,10 @@ internal sealed class LiveVideoProbe : HwndHost
                 recoverySample = bytes;
             }
             if (queue.TryAdd(bytes))
-                return 1;
+                return (true, null);
             Interlocked.Increment(ref rejected);
             lifetime.Cancel();
-            return 0;
+            return (false, "视频探针队列已满。");
         };
         Action<int> status = code =>
         {
@@ -327,8 +326,24 @@ internal sealed class LiveVideoProbe : HwndHost
                     _ => 3,
                 });
         }
-        var ctrl = new LanControl(control, local.Target, local.Nonce, credentials.RegKey, credentials.Key, Notify);
-        using var stream = new LanStream(control, ctrl, true, 4, 60, 15000, true, receiver, receive, (_, _, _) => { }, Notify)
+        using var ctrl = new LanControl(
+            control,
+            local.Target,
+            local.Nonce,
+            credentials.RegKey,
+            credentials.Key,
+            Notify);
+        using var stream = new LanStream(
+            control,
+            ctrl,
+            true,
+            4,
+            60,
+            15000,
+            true,
+            (receiver, receive),
+            (_, _, _) => { },
+            Notify)
         {
             VideoFilter = recovery ? packet => !Drop(packet) : null,
             KeyframeRequested = () => status(-2),
