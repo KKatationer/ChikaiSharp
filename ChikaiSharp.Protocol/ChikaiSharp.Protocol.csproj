@@ -1,0 +1,18 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+	<ImplicitUsings>enable</ImplicitUsings>
+	<DebugType>embedded</DebugType>
+	<Version>1.0.0</Version>
+  </PropertyGroup>
+
+	<ItemGroup>
+		<Protobuf Include="takion.proto" GrpcServices="None" />
+		<PackageReference Include="Google.Protobuf" Version="3.37.1" />
+		<PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="All" />
+	</ItemGroup>
+
+</Project>

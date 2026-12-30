@@ -1,4 +1,5 @@
 <Solution>
-  <Project Path="ChikaiSharp/ChikaiSharp.csproj" />
+  <Project Path="ChikaiSharp.Protocol/ChikaiSharp.Protocol.csproj" Id="52acf613-44f1-4f79-8cb4-643de885b3cd" />
   <Project Path="ChikaiSharp.Test/ChikaiSharp.Test.csproj" />
+  <Project Path="ChikaiSharp/ChikaiSharp.csproj" />
 </Solution>
