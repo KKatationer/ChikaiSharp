@@ -9,11 +9,52 @@ namespace ChikaiSharp.Test;
 public sealed class DeviceTests
 {
     [TestMethod]
+    public void OpusRoundTripPreservesWireFormatWithoutPerPacketAllocations()
+    {
+        var encoder = new MicrophoneEncoder();
+        var decoder = new PlaybackDecoder(Rate, 2);
+        var pcm = new short[2 * Frame];
+        var decoded = new short[pcm.Length];
+        var packet = new byte[PacketSize];
+        long allocated = 0;
+        for (int i = 0; i < 600; i++)
+        {
+            if (i == 100)
+                for (int j = 0; j < Frame; j++)
+                    pcm[2 * j] = pcm[2 * j + 1] = (short)(12000 * Math.Sin(j * Math.PI / 24));
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            int length = encoder.Encode(pcm, packet);
+            int frames = decoder.Decode(packet, decoded, Frame);
+            long end = GC.GetAllocatedBytesForCurrentThread();
+            if (i >= 100)
+                allocated += end - start;
+            Assert.AreEqual(PacketSize, length);
+            Assert.AreEqual(Frame, frames);
+            if (i > 110)
+                Assert.IsTrue(decoded.AsSpan().ContainsAnyExcept((short)0));
+        }
+        Assert.AreEqual(0L, allocated);
+        Assert.AreEqual(Frame, decoder.Decode([], decoded, Frame));
+    }
+
+    [TestMethod]
+    public void OpusRejectsInvalidBufferSizes()
+    {
+        var encoder = new MicrophoneEncoder();
+        var decoder = new PlaybackDecoder(Rate, 2);
+        var packet = new byte[PacketSize];
+        var pcm = new short[2 * Frame];
+        Assert.ThrowsExactly<ArgumentException>(() => encoder.Encode([], packet));
+        Assert.ThrowsExactly<ArgumentException>(() => encoder.Encode(pcm, new byte[PacketSize - 1]));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => decoder.Decode(packet, new short[1], Frame));
+    }
+
+    [TestMethod]
     public void OpusPlaybackConcealsLossAndBoundsLatency()
     {
         using var audio = new WindowsAudio("", 9600, false, 6, 30, (_, _) => 0, message => Assert.Fail(message));
-        using var sink = new AudioPlayback(audio, 2, Rate);
-        using var encoder = Encoder();
+        var sink = new AudioPlayback(audio, 2, Rate);
+        var encoder = new MicrophoneEncoder();
         var packet = new byte[PacketSize];
         var pcm = new short[2 * Frame];
         var output = new byte[4 * Frame];
@@ -21,7 +62,7 @@ public sealed class DeviceTests
             pcm[i * 2] = pcm[i * 2 + 1] = (short)(12000 * Math.Sin(i * Math.PI / 24));
         for (int i = 0; i < 8; i++)
         {
-            Assert.AreEqual(PacketSize, encoder.Encode(pcm, Frame, packet, PacketSize));
+            Assert.AreEqual(PacketSize, encoder.Encode(pcm, packet));
             sink.Push(packet);
         }
         Assert.AreEqual(sink.CapacityBytes, sink.BufferedBytes);

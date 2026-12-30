@@ -17,7 +17,7 @@ internal static class WindowsVideo
     [DllImport("ole32.dll", ExactSpelling = true)]
     private static extern int CoCreateInstance(in Guid clsid, nint outer, uint context, in Guid iid, out nint instance);
 
-    internal static (uint Submitted, uint Presented, uint BeforeDrain) Play(nint window, uint width, uint height, uint fps, IEnumerable<ReadOnlyMemory<byte>> samples, CancellationToken cancel, Action? presented = null, Func<RawRect>? crop = null, bool sync = true, WindowsCodec codec = WindowsCodec.H264)
+    internal static (uint Submitted, uint Presented, uint BeforeDrain) Play(nint window, uint width, uint height, uint fps, IEnumerable<ReadOnlyMemory<byte>> samples, CancellationToken cancel, Action? presented = null, Func<RawRect>? crop = null, bool sync = true, WindowsCodec codec = WindowsCodec.H264, VideoBuffer? live = null)
     {
         if (window == 0 || width == 0 || height == 0 || fps == 0)
             throw new ArgumentException("无效的视频输出窗口、分辨率或帧率。");
@@ -25,7 +25,7 @@ internal static class WindowsVideo
         MFStartup(false).CheckError();
         try
         {
-            return PlayCore(window, width, height, fps, samples, cancel, presented, crop, sync, codec);
+            return PlayCore(window, width, height, fps, samples, cancel, presented, crop, sync, codec, live);
         }
         finally
         {
@@ -33,7 +33,7 @@ internal static class WindowsVideo
         }
     }
 
-    private static (uint Submitted, uint Presented, uint BeforeDrain) PlayCore(nint window, uint width, uint height, uint fps, IEnumerable<ReadOnlyMemory<byte>> samples, CancellationToken cancel, Action? presented, Func<RawRect>? crop, bool sync, WindowsCodec codec)
+    private static (uint Submitted, uint Presented, uint BeforeDrain) PlayCore(nint window, uint width, uint height, uint fps, IEnumerable<ReadOnlyMemory<byte>> samples, CancellationToken cancel, Action? presented, Func<RawRect>? crop, bool sync, WindowsCodec codec, VideoBuffer? live)
     {
         bool main10 = codec is WindowsCodec.HevcMain10 or WindowsCodec.Hdr10;
         var inputFormat = codec == WindowsCodec.H264 ? VideoFormatGuids.H264 : VideoFormatGuids.Hevc;
@@ -77,7 +77,7 @@ internal static class WindowsVideo
             if ((hdrChain!.CheckColorSpaceSupport(destination) &
                 SwapChainColorSpaceSupportFlags.Present) == 0 ||
                 !hdrFormats!.CheckVideoProcessorFormatConversion(Format.P010, source, Format.R10G10B10A2_UNorm, destination))
-                throw new InvalidOperationException("显卡或显示器不支持所需的 HDR 色彩转换，请选择 HEVC SDR。");
+                throw new NotSupportedException("显卡或显示器不支持所需的 HDR 色彩转换，请选择 HEVC SDR。");
 
             hdrContext!.VideoProcessorSetStreamColorSpace1(processor, 0, source);
             hdrContext.VideoProcessorSetOutputColorSpace1(processor, destination);
@@ -104,6 +104,7 @@ internal static class WindowsVideo
         decoder.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, 0);
         decoder.ProcessMessage(TMessageType.MessageNotifyStartOfStream, 0);
         uint submitted = 0;
+        uint withoutOutput = 0;
         uint shown = 0;
         var streams = new VideoProcessorStream[1];
 
@@ -113,7 +114,9 @@ internal static class WindowsVideo
             {
                 cancel.ThrowIfCancellationRequested();
                 OutputDataBuffer decoded = default;
+                long outputStart = Environment.TickCount64;
                 var hr = decoder.ProcessOutput(0, 1, ref decoded, out _);
+                LogDelay("解码输出", outputStart);
                 using var sample = decoded.Sample;
                 using var events = decoded.Events;
                 if (hr == MfResult.TransformNeedMoreInput)
@@ -128,6 +131,9 @@ internal static class WindowsVideo
                 hr.CheckError();
                 if (sample == null)
                     throw new InvalidOperationException("Decoder returned no sample");
+                withoutOutput = 0;
+                if (live?.SkipDisplay(Environment.TickCount64) == true)
+                    continue;
 
                 using var buffer = sample.GetBufferByIndex(0);
                 using var surface = buffer.QueryInterface<IMFDXGIBuffer>();
@@ -148,17 +154,23 @@ internal static class WindowsVideo
                     ConfigureHdr();
 
                 context.VideoProcessorSetStreamSourceRect(processor, 0, true, crop?.Invoke() ?? fullFrame);
+                long displayStart = Environment.TickCount64;
                 context.VideoProcessorBlt(processor, output, shown, streams).CheckError();
                 var present = chain.Present(sync ? 1u : 0u, PresentFlags.None);
+                LogDelay("显示提交", displayStart);
                 present.CheckError();
 
                 if (presented != null && present.Code == 0x087A0001)
+                {
+                    live?.Displayed(Environment.TickCount64);
                     continue; // DXGI_STATUS_OCCLUDED
+                }
 
                 if (present.Code != 0)
                     throw new InvalidOperationException($"Present status: {present}");
 
                 shown++;
+                live?.Displayed(Environment.TickCount64);
                 presented?.Invoke();
             }
         }
@@ -168,6 +180,13 @@ internal static class WindowsVideo
             cancel.ThrowIfCancellationRequested();
             if (data.IsEmpty)
                 throw new InvalidOperationException("视频样本为空。");
+
+            if (live?.Flush == true)
+            {
+                decoder.ProcessMessage(TMessageType.MessageCommandFlush, 0);
+                decoder.ProcessMessage(TMessageType.MessageNotifyStartOfStream, 0);
+                withoutOutput = 0;
+            }
 
             using var buffer = MFCreateMemoryBuffer(data.Length);
             buffer.Lock(out var dest, out _, out _);
@@ -189,9 +208,14 @@ internal static class WindowsVideo
             sample.SampleTime = submitted * TimeSpan.TicksPerSecond / fps;
             sample.SampleDuration =
                 (submitted + 1) * TimeSpan.TicksPerSecond / fps - sample.SampleTime;
+            long inputStart = Environment.TickCount64;
             decoder.ProcessInput(0, sample, 0);
+            LogDelay("解码输入", inputStart);
             submitted++;
+            withoutOutput++;
             Receive();
+            if (live != null && withoutOutput >= fps * 2)
+                throw new InvalidOperationException("持续收到视频帧，但解码器没有输出。");
         }
 
         uint beforeDrain = shown;
@@ -200,6 +224,13 @@ internal static class WindowsVideo
         Receive();
         decoder.ProcessMessage(TMessageType.MessageNotifyEndStreaming, 0);
         return (submitted, shown, beforeDrain);
+    }
+
+    private static void LogDelay(string stage, long start)
+    {
+        long elapsed = Environment.TickCount64 - start;
+        if (elapsed >= 100)
+            System.Diagnostics.Trace.WriteLine($"视频{stage}耗时 {elapsed} ms。");
     }
 
     private static IMFTransform CreateDecoder(WindowsCodec codec)
@@ -217,7 +248,7 @@ internal static class WindowsVideo
         };
         using var candidates = MFTEnumEx(TransformCategoryGuids.VideoDecoder, (uint)(EnumFlag.EnumFlagSyncmft | EnumFlag.EnumFlagSortandfilter), input, null);
         var activation = candidates.FirstOrDefault()
-            ?? throw new InvalidOperationException("Windows 未找到 HEVC 解码器，请安装 HEVC 视频扩展，或在串流设置中选择 H.264。");
+            ?? throw new NotSupportedException("Windows 未找到 HEVC 解码器，请安装 HEVC 视频扩展，或在串流设置中选择 H.264。");
 
         var decoder = activation.ActivateObject<IMFTransform>();
         var detached = activation.DetachObject();

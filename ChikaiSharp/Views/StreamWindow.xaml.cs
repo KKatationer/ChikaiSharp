@@ -825,14 +825,15 @@ public partial class StreamWindow : Window
             lossSamples.Dequeue();
         lossSamples.Enqueue(loss);
         averageLoss = lossSamples.Average();
-        UpdateLossWarning(averageLoss);
+        UpdateVideoWarning(averageLoss);
     }
 
-    private void UpdateLossWarning(double loss)
+    private void UpdateVideoWarning(double loss)
     {
+        string? recovery = Restricted.Visibility == Visibility.Visible ? null : Video?.RecoveryStatus;
         if (
-            lossWarning <= 0
-            || loss <= lossWarning
+            (recovery == null && (lossWarning <= 0 || loss <= lossWarning))
+            || ended
             || !IsActive
             || WindowState == WindowState.Minimized
         )
@@ -840,7 +841,7 @@ public partial class StreamWindow : Window
             LossPopup.IsOpen = false;
             return;
         }
-        viewModel.PacketLoss = $"网络丢包 {loss:F1}%";
+        viewModel.PacketLoss = recovery ?? $"网络丢包 {loss:F1}%";
         LossPopup.HorizontalOffset = Math.Max(
             0,
             Viewport.ActualWidth - ((FrameworkElement)LossPopup.Child).Width - 12);
@@ -853,12 +854,13 @@ public partial class StreamWindow : Window
             return;
         if (frameClock.Elapsed.TotalSeconds >= 1)
         {
+            UpdateVideoWarning(averageLoss);
             string fps =
                 $"{(framesPresented - lastSample) / frameClock.Elapsed.TotalSeconds:F1} fps";
             viewModel.Statistics =
                 showStats && Video is { } video
                     ? $"{fps} · Windows {video.CodecName} · {Bitrate:F1} Mbps · 丢包 {averageLoss:F1}%"
-                        + $" · 丢失 {Lost} 帧 · 解码队列 {video.Pending} 帧"
+                        + $" · 丢失 {Lost} 帧 · 本地跳过 {video.Skipped} 帧 · 解码队列 {video.Pending} 帧"
                     : fps;
             lastSample = framesPresented;
             frameClock.Restart();

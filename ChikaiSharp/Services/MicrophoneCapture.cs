@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using Concentus;
 using NAudio.CoreAudioApi;
 using static ChikaiSharp.Services.WindowsAudio;
 
@@ -9,7 +8,7 @@ internal sealed class MicrophoneCapture : IDisposable
 {
     private readonly AudioRingBuffer queue;
     private readonly Thread worker;
-    private readonly IOpusEncoder encoder = Encoder();
+    private readonly MicrophoneEncoder encoder = new();
     private bool stopping;
     private long end;
 
@@ -50,7 +49,7 @@ internal sealed class MicrophoneCapture : IDisposable
                     queue.Read(pcm);
                 }
                 filter?.Process(pcm, first);
-                int n = encoder.Encode(pcm, Frame, packet, PacketSize);
+                int n = encoder.Encode(pcm, packet);
                 if (n != PacketSize)
                     throw new InvalidOperationException($"Opus frame size: {n}");
                 int result = owner.send(packet, n);
@@ -62,10 +61,6 @@ internal sealed class MicrophoneCapture : IDisposable
         catch (Exception ex) when (DeviceException(ex))
         {
             owner.error(ex.Message);
-        }
-        finally
-        {
-            encoder.Dispose();
         }
     }
 

@@ -1,6 +1,5 @@
 using ChikaiSharp.Models;
 using SharpGen.Runtime;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Vortice;
@@ -9,9 +8,7 @@ namespace ChikaiSharp.Services;
 
 internal sealed class WindowsVideoSession : IAsyncDisposable
 {
-    private readonly record struct Input(byte[] Data, uint Width, uint Height, WindowsCodec Codec);
-
-    private readonly BlockingCollection<Input> queue = new(24);
+    private readonly VideoBuffer queue = new();
     private readonly CancellationTokenSource stop = new();
     private readonly Action<string> failed;
     private readonly Task worker;
@@ -22,20 +19,17 @@ internal sealed class WindowsVideoSession : IAsyncDisposable
     private volatile VideoCrop? crop;
     private volatile WindowsCodec codec;
     private string? error;
-    private Input nextProfile;
+    private WindowsCodec? inputCodec;
 
     internal VideoPacketReceiver Receiver { get; } = new();
 
     internal Sample Callback { get; }
 
-    internal int Pending
-    {
-        get
-        {
-            lock (gate)
-                return stopping ? 0 : queue.Count;
-        }
-    }
+    internal int Pending => stopping ? 0 : queue.Pending;
+
+    internal long Skipped => queue.Skipped;
+
+    internal string? RecoveryStatus => !queue.Stalled ? null : queue.Receiving ? "正在自动恢复画面…" : "正在等待视频数据…";
 
     internal WindowsCodec Codec => codec;
 
@@ -46,7 +40,9 @@ internal sealed class WindowsVideoSession : IAsyncDisposable
         _ => "H.264",
     };
 
-    internal delegate (bool Accepted, string? Failure) Sample(ReadOnlySpan<byte> data, uint width, uint height, int codec);
+    internal readonly record struct Submission(bool Accepted, string? Failure = null, bool RequestIdr = false);
+
+    internal delegate Submission Sample(ReadOnlySpan<byte> data, uint width, uint height, int codec, ushort index = 0);
 
     internal WindowsVideoSession(nint window, uint fps, bool sync, Action<uint, uint> resized, Action presented, Action<string> failed)
     {
@@ -74,46 +70,21 @@ internal sealed class WindowsVideoSession : IAsyncDisposable
         return message;
     }
 
-    private IEnumerable<ReadOnlyMemory<byte>> Samples(Input profile, CancellationToken token)
-    {
-        bool first = true;
-        while (true)
-        {
-            var sample = queue.Take(token);
-            if (sample.Width != 0)
-            {
-                nextProfile = sample;
-                yield break;
-            }
-
-            if (sample.Codec != profile.Codec)
-                throw new InvalidOperationException("视频编码已改变，但未收到对应的参数头。");
-
-            if (first)
-            {
-                byte[] combined = [.. profile.Data, .. sample.Data];
-                first = false;
-                yield return combined;
-            }
-            else
-                yield return sample.Data;
-        }
-    }
-
     private void Decode(nint window, uint fps, bool sync, Action<uint, uint> resized, Action presented)
     {
         try
         {
             var token = stop.Token;
-            nextProfile = queue.Take(token);
+            using var wake = token.Register(queue.Wake);
+            int delay = 250;
             while (!token.IsCancellationRequested)
             {
-                var profile = nextProfile;
-                if (profile.Width == 0 || profile.Height == 0)
-                    throw new InvalidOperationException("没有收到视频分辨率和参数头。");
+                var profile = queue.WaitHeader(token);
+                token.ThrowIfCancellationRequested();
 
                 codec = profile.Codec;
                 resized(profile.Width, profile.Height);
+                token.ThrowIfCancellationRequested();
 
                 RawRect Source()
                 {
@@ -123,17 +94,26 @@ internal sealed class WindowsVideoSession : IAsyncDisposable
                         : new RawRect(0, 0, (int)profile.Width, (int)profile.Height);
                 }
 
-                WindowsVideo.Play(
-                    window,
-                    profile.Width,
-                    profile.Height,
-                    fps,
-                    Samples(profile, token),
-                    token,
-                    presented,
-                    Source,
-                    sync,
-                    profile.Codec);
+                void Presented()
+                {
+                    delay = 250;
+                    presented();
+                }
+
+                try
+                {
+                    WindowsVideo.Play(window, profile.Width, profile.Height, fps,
+                        queue.Samples(profile, token), token, Presented, Source, sync, profile.Codec, queue);
+                }
+                catch (Exception ex) when (CanRetry(ex))
+                {
+                    token.ThrowIfCancellationRequested();
+                    Trace.WriteLine($"Windows {CodecName} 视频异常 (0x{ex.HResult:X8})，{delay} ms 后重试：{ex.Message}");
+                    queue.Reset();
+                    if (token.WaitHandle.WaitOne(delay))
+                        return;
+                    delay = Math.Min(delay * 2, 5000);
+                }
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -142,6 +122,7 @@ internal sealed class WindowsVideoSession : IAsyncDisposable
         }
         catch (Exception ex) when (ex is SharpGenException
             or COMException
+            or NotSupportedException
             or InvalidOperationException
             or ArgumentException
             or DllNotFoundException
@@ -152,22 +133,34 @@ internal sealed class WindowsVideoSession : IAsyncDisposable
         }
     }
 
-    private (bool Accepted, string? Failure) Receive(ReadOnlySpan<byte> data, uint width, uint height, int negotiatedCodec)
+    private static bool CanRetry(Exception error)
+    {
+        if (error is InvalidOperationException)
+            return true;
+
+        if (error is not (SharpGenException or COMException))
+            return false;
+
+        // Missing COM components, unsupported devices and incompatible media types need a configuration change.
+        return unchecked((uint)error.HResult) is not
+            (0x80040154 or 0x80004002 or 0x887A0004 or 0xC00D36B4 or 0xC00D36B9);
+    }
+
+    private Submission Receive(ReadOnlySpan<byte> data, uint width, uint height, int negotiatedCodec, ushort index)
     {
         if (stopping)
-            return (false, null);
+            return default;
 
         if (Volatile.Read(ref error) is { } reason)
-            return (false, reason);
+            return new(false, reason);
 
         if (data.Length is 0 or > 4194304 ||
             (width == 0) != (height == 0) ||
             width > 4096 ||
             height > 4096 ||
             negotiatedCodec is not (0 or 1 or 2))
-            return (false, Fail($"视频参数无效：编码 {negotiatedCodec}，尺寸 {width}×{height}，长度 {data.Length} 字节。"));
+            return new(false, Fail($"视频参数无效：编码 {negotiatedCodec}，尺寸 {width}×{height}，长度 {data.Length} 字节。"));
 
-        var bytes = data.ToArray();
         var format = negotiatedCodec switch
         {
             2 => WindowsCodec.Hdr10,
@@ -178,12 +171,20 @@ internal sealed class WindowsVideoSession : IAsyncDisposable
         lock (gate)
         {
             if (stopping)
-                return (false, null);
-
-            if (queue.TryAdd(new Input(bytes, width, height, format)))
-                return (true, null);
+                return default;
+            if (width != 0)
+            {
+                inputCodec = format;
+                queue.Configure(new(data.ToArray(), width, height, format));
+                return new(true);
+            }
+            if (inputCodec == format)
+            {
+                bool accepted = queue.Push(data, index, LanStream.IsIntra(data, negotiatedCodec), Environment.TickCount64);
+                return new(accepted, RequestIdr: !accepted);
+            }
         }
-        return (false, Fail($"Windows 视频解码队列已满（{queue.BoundedCapacity} 帧），请检查显卡驱动或降低串流分辨率。"));
+        return new(false, Fail("没有收到对应的视频参数头。"));
     }
 
     private async Task StopCoreAsync()
@@ -198,7 +199,6 @@ internal sealed class WindowsVideoSession : IAsyncDisposable
         }
         finally
         {
-            queue.Dispose();
             stop.Dispose();
         }
     }

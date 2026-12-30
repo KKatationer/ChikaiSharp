@@ -16,14 +16,15 @@
     <Resource Include="Assets/chiaking.png" />
     <InternalsVisibleTo Include="ChikaiSharp.Test" />
     <Protobuf Include="Protocol\takion.proto" ProtoRoot="Protocol" GrpcServices="None" />
+	<Content Include="$(Pkglibopus)\shared\win-x64\native\libopus.dll" Link="libopus.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
-    <PackageReference Include="Concentus" Version="2.2.3" />
     <PackageReference Include="Google.Protobuf" Version="3.37.1" />
     <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="All" />
     <PackageReference Include="HidSharp" Version="2.6.4" />
+    <PackageReference Include="libopus" Version="1.6.1.4" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
     <PackageReference Include="NAudio.Wasapi" Version="3.4.0" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />
     <PackageReference Include="Vortice.MediaFoundation" Version="3.9.0" />

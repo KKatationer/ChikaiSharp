@@ -18,9 +18,9 @@ internal sealed class KeyframeRecovery
             waiting = false;
         if (!waiting && !damaged)
             return Action.Pass;
-        if (waiting && now < nextRetry)
-            return Action.Skip;
         waiting = true;
+        if (now < nextRetry)
+            return Action.Skip;
         nextRetry = now + 1000;
         return Action.Request;
     }

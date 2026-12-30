@@ -45,8 +45,9 @@ internal sealed class LiveVideoProbe : HwndHost
     {
         string? fixture = args is ["--fixture", var path] ? path : null;
         bool forceGap = args is ["--live-ps5", "--check-frame-gap"];
+        bool backlog = args is ["--live-ps5", "--check-backlog"];
         bool recovery = forceGap || args is ["--live-ps5", "--check-recovery"];
-        if (fixture == null && !recovery && args is not ["--live-ps5"])
+        if (fixture == null && !recovery && !backlog && args is not ["--live-ps5"])
         {
             Console.Error.WriteLine("Expected --fixture <path> or --live-ps5.");
             return 2;
@@ -80,7 +81,7 @@ internal sealed class LiveVideoProbe : HwndHost
             nint handle = surface.Handle;
             try
             {
-                result = await Task.Run(() => fixture == null ? Connect(handle, recovery, forceGap, stop.Token) : PlayFixture(handle, fixture, stop.Token));
+                result = await Task.Run(() => fixture == null ? Connect(handle, recovery, forceGap, backlog, stop.Token) : PlayFixture(handle, fixture, stop.Token));
             }
             catch (Exception ex)
                 when (ex
@@ -191,7 +192,7 @@ internal sealed class LiveVideoProbe : HwndHost
         }
     }
 
-    private static int Connect(nint window, bool recovery, bool forceGap, CancellationToken cancel)
+    private static int Connect(nint window, bool recovery, bool forceGap, bool backlog, CancellationToken cancel)
     {
         var (profile, host) = ReadyConsole(cancel);
         var credentials = profile.SessionKeys(host.Mac);
@@ -210,15 +211,15 @@ internal sealed class LiveVideoProbe : HwndHost
         long requestedAt = 0,
             idrAt = 0;
         byte[]? recoverySample = null;
-        WindowsVideoSession.Sample receive = (data, _, _, _) =>
+        WindowsVideoSession.Sample receive = (data, _, _, _, _) =>
         {
             if (lifetime.IsCancellationRequested)
-                return (false, null);
+                return default;
             if (data.Length is 0 or > 4194304 || queue.Count >= queue.BoundedCapacity)
             {
                 Interlocked.Increment(ref rejected);
                 lifetime.Cancel();
-                return (false, "视频探针收到无效帧或队列已满。");
+                return new(false, "视频探针收到无效帧或队列已满。");
             }
             var bytes = data.ToArray();
             if (recovery && requestedAt != 0 && recoverySample == null && HasIdr(bytes))
@@ -227,10 +228,10 @@ internal sealed class LiveVideoProbe : HwndHost
                 recoverySample = bytes;
             }
             if (queue.TryAdd(bytes))
-                return (true, null);
+                return new(true);
             Interlocked.Increment(ref rejected);
             lifetime.Cancel();
-            return (false, "视频探针队列已满。");
+            return new(false, "视频探针队列已满。");
         };
         Action<int> status = code =>
         {
@@ -333,6 +334,61 @@ internal sealed class LiveVideoProbe : HwndHost
             credentials.RegKey,
             credentials.Key,
             Notify);
+        if (backlog)
+        {
+            int shown = 0;
+            long resumed = 0;
+            long skippedBefore = 0;
+            int requestsBefore = 0;
+            int recoveries = 0;
+            using var done = new ManualResetEventSlim();
+            WindowsVideoSession? video = null;
+            video = new WindowsVideoSession(window, 60, false, (_, _) => { }, Presented, reason =>
+            {
+                Console.Error.WriteLine(reason);
+                lifetime.Cancel();
+            });
+            void Presented()
+            {
+                ArgumentNullException.ThrowIfNull(video);
+                shown++;
+                if (shown is 61 or 151)
+                {
+                    double elapsed = Stopwatch.GetElapsedTime(resumed).TotalMilliseconds;
+                    long skipped = video.Skipped - skippedBefore;
+                    int sent = Volatile.Read(ref requests) - requestsBefore;
+                    Console.WriteLine($"frame={shown} resumeToPresentMs={elapsed:F2} skipped={skipped} idrRequests={sent}");
+                    if (skipped >= 24 && sent > 0)
+                        recoveries++;
+                }
+                if (shown is 60 or 150)
+                {
+                    skippedBefore = video.Skipped;
+                    requestsBefore = Volatile.Read(ref requests);
+                    lifetime.Token.WaitHandle.WaitOne(shown == 60 ? 500 : 1500);
+                    resumed = Stopwatch.GetTimestamp();
+                }
+                if (shown == 240)
+                    done.Set();
+            }
+            try
+            {
+                using var live = new LanStream(control, ctrl, true, 4, 60, 15000, false,
+                    (video.Receiver, video.Callback), (_, _, _) => { }, Notify)
+                {
+                    KeyframeRequested = () => Interlocked.Increment(ref requests),
+                };
+                using var session = new LocalSession(live.Invoke, control, true, 0.05);
+                done.Wait(lifetime.Token);
+                Console.WriteLine($"shown={shown} skipped={video.Skipped} pending={video.Pending} idrRequests={requests} lost={live.Lost} heartbeats={session.Heartbeats}");
+                return recoveries == 2 && video.Pending < 24 && live.Lost == 0
+                    && session.Heartbeats >= 2 && session.Failure == null ? 0 : 1;
+            }
+            finally
+            {
+                video.StopAsync().GetAwaiter().GetResult();
+            }
+        }
         using var stream = new LanStream(
             control,
             ctrl,

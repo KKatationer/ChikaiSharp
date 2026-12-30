@@ -101,9 +101,11 @@ dotnet publish .\ChikaiSharp\ChikaiSharp.csproj -c Release -p:PublishProfile=Fol
 
 发布完成后，打开 `ChikaiSharp\bin\Publish`，运行其中的 `ChikaiSharp.exe`。
 
+验证视频积压恢复时，需要一台已配对、已开机并已保存局域网地址的 PS5。在 PowerShell 中设置 `$env:CHIKAI_TEST_SCENARIO='backlog'`，再执行 `dotnet test .\ChikaiSharp.Test\ChikaiSharp.Test.csproj --filter FullyQualifiedName=ChikaiSharp.Test.LiveTests.SelectedDeviceScenario --logger 'console;verbosity=detailed'`。测试在同一会话内暂停视频消费 500 和 1500 毫秒，分别记录恢复显示耗时、跳帧和关键帧请求。完成后执行 `Remove-Item Env:CHIKAI_TEST_SCENARIO`。
+
 ## 项目结构与技术栈
 
-ChikaiSharp 基于 .NET 10 的 WPF 架构。局域网与 PSN 共用托管串流管线。视频通过 Media Foundation 硬件解码并使用 Direct3D 11 显示。音频由 Concentus 编解码 Opus，通过 NAudio.Wasapi 接入 Windows 共享模式。
+ChikaiSharp 基于 .NET 10 的 WPF 架构。局域网与 PSN 共用托管串流管线。视频通过 Media Foundation 硬件解码并使用 Direct3D 11 显示。Windows x64 播放解码和麦克风编码均使用随单文件发布并自动提取的 libopus。主解码器和备用补音解码器各自维护状态。麦克风按 48 kHz 双声道、32 kbit/s 固定码率编码，每 10 毫秒输出 40 字节。音频通过 NAudio.Wasapi 接入 Windows 共享模式。分发时请附带 [libopus 许可声明](ChikaiSharp/Opus-LICENSE.txt)。
 
 | 路径 | 内容 |
 | --- | --- |

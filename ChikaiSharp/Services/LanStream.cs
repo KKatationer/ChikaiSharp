@@ -41,6 +41,7 @@ internal sealed class LanStream(
     private ResolutionPayload[] profiles = [];
     private int profile = -1;
     private int last = -1;
+    private long lastFrameTime;
     private int submitted = -1;
     private long lost;
     private long bytes;
@@ -267,13 +268,25 @@ internal sealed class LanStream(
         if (VideoFilter != null && !VideoFilter(packet))
             return;
 
+        void RequestKeyframe()
+        {
+            media!.SendMessage(MediaMessages.RequestIdr.ToArray(), 2);
+            KeyframeRequested?.Invoke();
+        }
+
         bool Submit(ReadOnlySpan<byte> sample, uint width = 0, uint height = 0)
         {
-            var (Accepted, Failure) = output.Submit(sample, width, height, Codec);
-            if (Failure != null && !stop.IsCancellationRequested)
-                Fail(Failure);
-
-            return Accepted;
+            var result = output.Submit(sample, width, height, Codec, packet.FrameIndex);
+            if (result.Failure != null && !stop.IsCancellationRequested)
+                Fail(result.Failure);
+            if (result.RequestIdr && !stop.IsCancellationRequested)
+            {
+                // A local reset is not a missing range on the network.
+                submitted = -1;
+                if (recovery.Update(true, false, Environment.TickCount64) == KeyframeRecovery.Action.Request)
+                    RequestKeyframe();
+            }
+            return result.Accepted;
         }
 
         var receiver = output.Receiver;
@@ -312,7 +325,11 @@ internal sealed class LanStream(
         }
 
         int gap = last < 0 ? 0 : unchecked((ushort)(packet.FrameIndex - last - 1));
-        bool intra = requestIdr && IsIntra(data, Codec);
+        long now = Environment.TickCount64;
+        if (lastFrameTime != 0 && now - lastFrameTime >= 100)
+            Trace.WriteLine($"完整视频帧间隔 {now - lastFrameTime} ms，缺少 {gap} 帧。");
+        lastFrameTime = now;
+        bool intra = IsIntra(data, Codec);
         if (gap > 0)
             Interlocked.Add(ref lost, gap);
 
@@ -325,14 +342,9 @@ internal sealed class LanStream(
             media!.SendMessage(corrupt[..length].ToArray(), 2);
         }
         last = packet.FrameIndex;
-        var action = requestIdr
-            ? recovery.Update(gap > 0 && !intra, intra, Environment.TickCount64)
-            : KeyframeRecovery.Action.Pass;
+        var action = recovery.Update(requestIdr && gap > 0 && !intra, intra, now);
         if (action == KeyframeRecovery.Action.Request)
-        {
-            media!.SendMessage(MediaMessages.RequestIdr.ToArray(), 2);
-            KeyframeRequested?.Invoke();
-        }
+            RequestKeyframe();
 
         if (action != KeyframeRecovery.Action.Pass)
             return;

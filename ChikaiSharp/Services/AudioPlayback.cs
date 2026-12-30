@@ -1,19 +1,18 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using Concentus;
 using NAudio.Wave;
 using static ChikaiSharp.Services.WindowsAudio;
 
 namespace ChikaiSharp.Services;
 
-internal sealed class AudioPlayback : IWaveProvider, IDisposable
+internal sealed class AudioPlayback : IWaveProvider
 {
     private readonly WindowsAudio owner;
     private readonly int channels;
     private readonly int block;
     private readonly AudioRingBuffer queue;
-    private readonly IOpusDecoder decoder;
-    private readonly IOpusDecoder shadow;
+    private readonly PlaybackDecoder decoder;
+    private readonly PlaybackDecoder shadow;
     private readonly short[] pcm;
     private readonly short[] scratch;
     private readonly short[] last = new short[2];
@@ -52,8 +51,8 @@ internal sealed class AudioPlayback : IWaveProvider, IDisposable
         capacity = baseCapacity;
         // Reserve at most 100 ms; only consume extra headroom after actual device starvation.
         queue = new AudioRingBuffer(Math.Min(10 * block * channels, 2 * baseCapacity));
-        decoder = OpusCodecFactory.CreateDecoder(rate, channels);
-        shadow = OpusCodecFactory.CreateDecoder(rate, channels);
+        decoder = new PlaybackDecoder(rate, channels);
+        shadow = new PlaybackDecoder(rate, channels);
         pcm = new short[12 * block * channels];
         scratch = new short[pcm.Length];
     }
@@ -65,14 +64,14 @@ internal sealed class AudioPlayback : IWaveProvider, IDisposable
             owner.longestGap = Math.Max(owner.longestGap, now - owner.lastArrival);
         owner.lastArrival = now;
         int limit = packet.IsEmpty ? block : pcm.Length / channels;
-        int frames = decoder.Decode(packet, pcm, limit, false);
+        int frames = decoder.Decode(packet, pcm, limit);
         if (frames <= 0)
             throw new InvalidOperationException("Opus decode failed");
         int n = frames * channels;
         lock (queue)
         {
-            // Concentus has no state snapshot. Only this second decoder advances on underrun.
-            shadow.Decode(packet, scratch, limit, false);
+            // Only the second decoder advances on playback underrun.
+            shadow.Decode(packet, scratch, limit);
             remaining = 0;
             ready |=
                 queue.Count + n
@@ -160,7 +159,7 @@ internal sealed class AudioPlayback : IWaveProvider, IDisposable
         {
             if (remaining == 0)
             {
-                if (shadow.Decode(ReadOnlySpan<byte>.Empty, scratch, block, false) != block)
+                if (shadow.Decode(ReadOnlySpan<byte>.Empty, scratch, block) != block)
                 {
                     missing.Clear();
                     return;
@@ -175,9 +174,4 @@ internal sealed class AudioPlayback : IWaveProvider, IDisposable
         }
     }
 
-    public void Dispose()
-    {
-        decoder.Dispose();
-        shadow.Dispose();
-    }
 }

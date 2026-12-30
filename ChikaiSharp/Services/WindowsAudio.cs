@@ -1,5 +1,3 @@
-using Concentus;
-using Concentus.Enums;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using System.Diagnostics;
@@ -56,11 +54,6 @@ internal sealed class WindowsAudio : IDisposable
     internal long NonSilentFrames => Interlocked.Read(ref nonSilent);
     internal int BufferedBytes => Volatile.Read(ref playback)?.BufferedBytes ?? 0;
     internal int CapacityBytes => Volatile.Read(ref playback)?.CapacityBytes ?? 0;
-
-    static WindowsAudio()
-    {
-        OpusCodecFactory.AttemptToUseNativeLibrary = false;
-    }
 
     private void Open(DataFlow flow, string? name, Action<MMDevice> start, Action close)
     {
@@ -129,7 +122,6 @@ internal sealed class WindowsAudio : IDisposable
             player.PlaybackStopped -= RenderStopped;
         player?.Dispose();
         player = null;
-        playback?.Dispose();
         playback = null;
         renderDevice?.Dispose();
         renderDevice = null;
@@ -158,15 +150,6 @@ internal sealed class WindowsAudio : IDisposable
         return names.ToArray();
     }
 
-    internal static IOpusEncoder Encoder()
-    {
-        var encoder = OpusCodecFactory.CreateEncoder(Rate, 2, OpusApplication.OPUS_APPLICATION_RESTRICTED_LOWDELAY);
-        encoder.Bitrate = 32000;
-        encoder.UseVBR = false;
-        encoder.SignalType = OpusSignal.OPUS_SIGNAL_MUSIC;
-        return encoder;
-    }
-
     internal static WasapiPlayer CreatePlayer(MMDevice device) =>
         new WasapiPlayerBuilder()
             .WithDevice(device)
@@ -182,7 +165,9 @@ internal sealed class WindowsAudio : IDisposable
         or NotSupportedException
         or UnauthorizedAccessException
         or CoreAudioException
-        or OpusException;
+        or DllNotFoundException
+        or EntryPointNotFoundException
+        or BadImageFormatException;
 
     internal void Format(int channels, int rate)
     {

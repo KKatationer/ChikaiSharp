@@ -37,6 +37,9 @@ public sealed class LiveTests
             case "recovery":
                 Assert.AreEqual(0, LiveVideoProbe.Run(["--live-ps5", "--check-recovery"]));
                 return;
+            case "backlog":
+                Assert.AreEqual(0, LiveVideoProbe.Run(["--live-ps5", "--check-backlog"]));
+                return;
             case "frame-gap":
                 Assert.AreEqual(0, LiveVideoProbe.Run(["--live-ps5", "--check-frame-gap"]));
                 return;
@@ -63,13 +66,13 @@ public sealed class LiveTests
         using var audio = new WindowsAudio("", 9600, false, 6, 30, (_, _) => 0, reason => Interlocked.CompareExchange(ref failure, reason, null));
         audio.Volume(0);
         audio.Format(2, WindowsAudio.Rate);
-        using var encoder = WindowsAudio.Encoder();
+        var encoder = new MicrophoneEncoder();
         var pcm = new short[WindowsAudio.Frame * 2];
         var packet = new byte[WindowsAudio.PacketSize];
         var clock = Stopwatch.StartNew();
         for (int i = 0; i < 300 && Volatile.Read(ref failure) == null; i++)
         {
-            Assert.AreEqual(packet.Length, encoder.Encode(pcm, WindowsAudio.Frame, packet, packet.Length));
+            Assert.AreEqual(packet.Length, encoder.Encode(pcm, packet));
             audio.Packet(packet);
             int delay = (i + 1) * 10 - (int)clock.ElapsedMilliseconds;
             if (delay > 0)
@@ -225,7 +228,21 @@ public sealed class LiveTests
                         window.Close();
                 };
             var times = new List<long>(4096);
-            window.PresentationCompleted += () => times.Add(Stopwatch.GetTimestamp());
+            long allocated = 0;
+            int gen0 = 0, gen1 = 0, gen2 = 0;
+            TimeSpan paused = default;
+            window.PresentationCompleted += () =>
+            {
+                times.Add(Stopwatch.GetTimestamp());
+                if (times.Count == 1 && audio)
+                {
+                    allocated = GC.GetTotalAllocatedBytes(true);
+                    gen0 = GC.CollectionCount(0);
+                    gen1 = GC.CollectionCount(1);
+                    gen2 = GC.CollectionCount(2);
+                    paused = GC.GetTotalPauseDuration();
+                }
+            };
             bool closed = false;
             window.Closed += (_, _) => closed = true;
             int seconds = cycle == 1 && scenario is not ("interrupt" or "psn-standby") ? 60 : 5;
@@ -291,6 +308,8 @@ public sealed class LiveTests
                 Console.WriteLine($"cycle={cycle} frames={times.Count} lost={window.Lost} seconds={duration:F2} " + $"firstMs={firstMs:F2} p99Ms={p99Ms:F2}");
                 if (audio)
                 {
+                    long bytes = GC.GetTotalAllocatedBytes(true) - allocated;
+                    Console.WriteLine($"hostMiB/s={bytes / 1048576d / duration:F2} GC={GC.CollectionCount(0) - gen0}/{GC.CollectionCount(1) - gen1}/{GC.CollectionCount(2) - gen2} pauseMs={(GC.GetTotalPauseDuration() - paused).TotalMilliseconds:F2}");
                     var output = window.Audio;
                     Assert.IsNotNull(output);
                     Assert.AreEqual(0, window.DeviceFailures);
