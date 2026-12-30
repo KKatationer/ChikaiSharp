@@ -224,9 +224,15 @@ public partial class StreamWindow : Window
         PreviewKeyDown += HandleShortcut;
         Closing += HandleClosing;
         Loaded += (_, _) => connectionTask = ConnectAsync(false);
-        LocationChanged += (_, _) => LossPopup.IsOpen = false;
+        Activated += (_, _) => UpdateStatusDisplay();
+        LocationChanged += (_, _) =>
+        {
+            LossPopup.IsOpen = false;
+            RecenterConnectionPopup();
+        };
         Deactivated += (_, _) =>
         {
+            ConnectionPopup.IsOpen = false;
             LossPopup.IsOpen = false;
             if (!passive && HasSession && !ended)
                 SubmitPad(0);
@@ -280,6 +286,7 @@ public partial class StreamWindow : Window
             viewModel.MicrophoneOn = audioReady = false;
             viewModel.MicrophoneAvailable = false;
             viewModel.Status = "电脑即将睡眠，恢复后重新连接。";
+            viewModel.Connecting = false;
         }
         else if ((code == resumeSuspend || code == resumeAutomatic) && suspended)
         {
@@ -498,6 +505,8 @@ public partial class StreamWindow : Window
 
     private async Task ConnectAsync(bool resuming)
     {
+        viewModel.Connecting = true;
+        viewModel.Status = "正在连接…";
         using var current = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         attempt = current;
         var cancel = current.Token;
@@ -506,7 +515,6 @@ public partial class StreamWindow : Window
             await stopped.WaitAsync(cancel);
             await WaitForPreviousWindowAsync(cancel);
             cancel.ThrowIfCancellationRequested();
-            viewModel.Status = "正在连接…";
             string outputDevice = streamProfile.AudioOutputDevice;
             void Start(LocalSessionRequest request, byte[] registration, byte[] key)
             {
@@ -577,10 +585,30 @@ public partial class StreamWindow : Window
         {
             if (!HasSession && console.Current != null)
                 await ReleaseSessionAsync();
+            if (!HasSession || cancel.IsCancellationRequested)
+                viewModel.Connecting = false;
             attempt = null;
             if (cancelRequested)
                 Close();
         }
+    }
+
+    private void UpdateStatusDisplay()
+    {
+        bool playback = firstFramePresented || Restricted.Visibility == Visibility.Visible
+            || VideoDisabled.Visibility == Visibility.Visible;
+        PlaybackStatus.Visibility = playback ? Visibility.Visible : Visibility.Hidden;
+        // The native video window covers WPF siblings even before the first frame.
+        CenterStatus.Visibility = !playback && windowsSurface == null ? Visibility.Visible : Visibility.Collapsed;
+        ConnectionPopup.IsOpen = !playback && windowsSurface != null && IsActive && !ended;
+    }
+
+    private void RecenterConnectionPopup()
+    {
+        if (!ConnectionPopup.IsOpen)
+            return;
+        ConnectionPopup.HorizontalOffset = 1;
+        ConnectionPopup.HorizontalOffset = 0;
     }
 
     private void FramePresented()
@@ -590,6 +618,8 @@ public partial class StreamWindow : Window
         if (firstFramePresented)
             return;
         firstFramePresented = true;
+        viewModel.Connecting = false;
+        UpdateStatusDisplay();
         if (viewModel.Status == WaitingForVideo)
             viewModel.Status = ConnectedStatus;
     }
@@ -604,6 +634,7 @@ public partial class StreamWindow : Window
         };
         Viewport.Children.Add(windowsSurface);
         Viewport.UpdateLayout();
+        UpdateStatusDisplay();
         void Post(Action action) =>
             Dispatcher.BeginInvoke(() =>
             {
@@ -663,6 +694,7 @@ public partial class StreamWindow : Window
             loginDialog.Close();
         SetRestricted(false);
         VideoDisabled.Visibility = Visibility.Collapsed;
+        UpdateStatusDisplay();
         CompositionTarget.Rendering -= Render;
         return stopped;
     }
@@ -694,6 +726,8 @@ public partial class StreamWindow : Window
                         (disabledTracks == 3 ? "音频和视频已关闭。" : "视频已关闭。")
                         + "\n要恢复画面，请在主界面的“串流设置 → 串流内容”中选择“音频和视频”或“仅视频”，然后重新连接。";
                     VideoDisabled.Visibility = Visibility.Visible;
+                    viewModel.Connecting = false;
+                    UpdateStatusDisplay();
                 }
                 StreamConnected?.Invoke();
                 if (
@@ -753,6 +787,7 @@ public partial class StreamWindow : Window
             case SessionEvent.Canceled:
             case SessionEvent.Ended:
                 ended = true;
+                viewModel.Connecting = false;
                 Viewport.ClearValue(CursorProperty);
                 viewModel.MicrophoneAvailable = false;
                 _ = ReleaseSessionAsync();
@@ -803,6 +838,7 @@ public partial class StreamWindow : Window
             if (IsActive && !ended)
                 Screen.Focus();
         }
+        UpdateStatusDisplay();
     }
 
     private async Task ReturnAfterError(CancellationToken cancel)
@@ -900,7 +936,11 @@ public partial class StreamWindow : Window
                 viewModel.Status = "缩放设置保存失败 · " + ex.Message;
             }
         };
-        Viewport.SizeChanged += (_, _) => LayoutPicture();
+        Viewport.SizeChanged += (_, _) =>
+        {
+            LayoutPicture();
+            RecenterConnectionPopup();
+        };
         Viewport.MouseLeftButtonDown += (_, _) => Screen.Focus();
         DpiChanged += (_, _) => Dispatcher.InvokeAsync(LayoutPicture);
         DisplayChanged();

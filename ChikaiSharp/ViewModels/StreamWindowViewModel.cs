@@ -19,6 +19,12 @@ internal sealed class StreamWindowViewModel : ObservableObject
         private set => SetProperty(ref field, value);
     } = true;
 
+    public bool Connecting
+    {
+        get;
+        set => SetProperty(ref field, value);
+    } = true;
+
     public string Status
     {
         get;
