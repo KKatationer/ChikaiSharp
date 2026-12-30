@@ -70,7 +70,7 @@ internal sealed class DiscoverySession(Action<Action> post, Action<List<FoundHos
         });
     }
 
-    internal void Start(IEnumerable<ConsoleEntry> targets)
+    internal bool Start(IEnumerable<ConsoleEntry> targets, bool scanLan = true)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (listeners.Count != 0)
@@ -79,15 +79,20 @@ internal sealed class DiscoverySession(Action<Action> post, Action<List<FoundHos
         bool started = false;
         try
         {
-            var ipv4Error = Listen(0, null);
+            var error = scanLan ? Listen(0, null) : null;
             foreach (var target in targets.Where(host => host.Registered && host.ManualIndex > 0))
-                Listen(-target.ManualIndex, target.Address, target);
+            {
+                var manualError = Listen(-target.ManualIndex, target.Address, target);
+                error ??= manualError;
+            }
 
-            ListenOnAdapters();
-            if (listeners.Count == 0 && ipv4Error != null)
-                throw ipv4Error;
+            if (scanLan)
+                ListenOnAdapters();
+            if (listeners.Count == 0 && error != null)
+                throw error;
 
             started = true;
+            return listeners.Count != 0;
         }
         finally
         {

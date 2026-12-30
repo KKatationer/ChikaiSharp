@@ -16,6 +16,7 @@ internal sealed class ProfileData
 
     public List<ManualHost> ManualHosts { get; init; } = [];
 
+    // Retain the legacy field for strict profile deserialization and round trips only.
     public List<HiddenHost> HiddenHosts { get; init; } = [];
 
     internal void Validate()

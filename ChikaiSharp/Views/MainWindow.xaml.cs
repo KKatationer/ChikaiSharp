@@ -20,7 +20,7 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
-        viewModel = new MainWindowViewModel(new Profile(), Connect, Pair, Delete, Forget, EditPin);
+        viewModel = new MainWindowViewModel(new Profile(), Connect, () => Pair(Selected));
         DataContext = viewModel;
         InitializeComponent();
         StreamGeometry.Attach(this, profile, "geometry");
@@ -33,8 +33,8 @@ public partial class MainWindow : Window
                 viewModel.DiscoveryEnabled = !profile
                     .Setting("auto_discovery", "true")
                     .Equals("false", StringComparison.OrdinalIgnoreCase);
-                if (viewModel.DiscoveryEnabled)
-                    StartDiscovery();
+                viewModel.UpdatePsnAccount();
+                Guard(StartDiscovery);
                 _ = viewModel.RefreshRemoteHosts();
                 if (profile.AutoConnectMac.Length != 0)
                     Dispatcher.InvokeAsync(() => Guard(AutoConnect));
@@ -151,6 +151,7 @@ public partial class MainWindow : Window
                 waiting.Close();
                 cancel.ThrowIfCancellationRequested();
             }
+            viewModel.UpdatePsnAccount();
             return await Psn.DevicesAsync(token, !target.Ps5, cancel);
         }
         waiting.Loaded += async (_, _) =>
@@ -255,19 +256,19 @@ public partial class MainWindow : Window
                 viewModel.Discovered = hosts;
                 Guard(viewModel.Reload);
             });
-        session.Start(profile.Consoles([]));
+        bool active = session.Start(profile.Consoles([]), viewModel.DiscoveryEnabled);
         discovery = session;
-        viewModel.Status = "正在发现局域网内的 PS4 和 PS5。";
+        viewModel.Status = viewModel.DiscoveryEnabled
+            ? "正在发现局域网内的 PS4 和 PS5。"
+            : active ? "局域网自动发现已关闭，仍在刷新手动地址。" : "局域网自动发现已关闭。";
     }
 
     private void ReloadDiscoveryTargets()
     {
-        if (viewModel.CoreReady && viewModel.DiscoveryEnabled)
-        {
-            StopDiscovery();
-            StartDiscovery();
-        }
+        StopDiscovery();
         viewModel.Reload();
+        if (viewModel.CoreReady)
+            StartDiscovery();
     }
 
     private void StopDiscovery()
@@ -293,72 +294,79 @@ public partial class MainWindow : Window
         Guard(() =>
         {
             profile.Set("auto_discovery", viewModel.DiscoveryEnabled ? "true" : "false");
-            if (viewModel.DiscoveryEnabled)
-                StartDiscovery();
-            else
-            {
-                StopDiscovery();
-                viewModel.Reload();
-                viewModel.Status = "自动发现已暂停。";
-            }
+            ReloadDiscoveryTargets();
         });
 
     private static bool ValidAddress(string address) =>
         Uri.CheckHostName(address.Trim()) != UriHostNameType.Unknown;
 
-    private void Add_Click(object sender, RoutedEventArgs e) =>
+    private void HostMenu_Opening(object sender, ContextMenuEventArgs e)
+    {
+        if (!viewModel.CanPair || sender is not ListViewItem { Content: ConsoleEntry host } row || !host.CanOpenHostMenu)
+        {
+            e.Handled = true;
+            return;
+        }
+        row.IsSelected = true;
+        // Discovery can rebuild the list while the menu is open.
+        row.ContextMenu.DataContext = host;
+    }
+
+    private void Wake_Click(object sender, RoutedEventArgs e) =>
         Guard(() =>
         {
-            var form = new Form(this, "添加手动地址", "保存");
-            var address = form.Text("IP 地址或主机名", Selected?.Address ?? "");
-            var registered = profile
-                .Consoles([])
-                .Where(c => c.Registered)
-                .DistinctBy(c => c.Mac)
-                .ToList();
-            var choices = new[] { "暂不关联" }
-                .Concat(registered.Select(c => c.Name + " · " + c.Mac))
-                .ToArray();
-            int index = registered.FindIndex(c => c.Mac == Selected?.Mac) + 1;
-            var host = form.Choice("关联已注册主机", choices, choices[index]);
-            if (
-                !form.Accept(() => ValidAddress(address.Text) ? null : "请输入有效的 IP 地址或主机名。")
-            )
+            if (sender is not MenuItem { DataContext: ConsoleEntry { CanWake: true } host })
                 return;
-            profile.AddManual(address.Text.Trim(), host.SelectedIndex == 0 ? "" : registered[host.SelectedIndex - 1].Mac);
+            ConsoleDevice.Wake(host.Address, profile.Credential(host.Mac), host.Ps5);
+            viewModel.Status = "已发送唤醒请求。";
+        });
+
+    private void EditAddress_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { DataContext: ConsoleEntry host })
+            EditAddress(host);
+    }
+
+    private void EditAddress(ConsoleEntry target) =>
+        Guard(() =>
+        {
+            var form = new Form(this, "编辑地址", "保存");
+            var address = form.Text("IP 地址或主机名", target.Address);
+            if (!form.Accept(() =>
+            {
+                if (!ValidAddress(address.Text))
+                    return "请输入有效的 IP 地址或主机名。";
+                try
+                {
+                    profile.SaveManual(target, address.Text.Trim());
+                    return null;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.IO.IOException
+                    or UnauthorizedAccessException or System.Text.Json.JsonException)
+                {
+                    return ex.Message;
+                }
+            }))
+                return;
             ReloadDiscoveryTargets();
         });
 
-    private void Delete() =>
+    private void Delete_Click(object sender, RoutedEventArgs e) =>
         Guard(() =>
         {
-            if (Selected is not { } host)
+            if (sender is not MenuItem { DataContext: ConsoleEntry { IsManual: true } host })
                 return;
-            if (host.CanHide)
-            {
-                if (
-                    Prompt.Show(this, $"隐藏 {host.DisplayName}？可在“已隐藏主机”中恢复。", "隐藏主机", MessageBoxButton.YesNo) != MessageBoxResult.Yes
-                )
-                    return;
-                profile.SetHidden(host.Mac, host.Name, addIfMissing: true);
-            }
-            else if (host.ManualIndex > 0)
-            {
-                if (
-                    Prompt.Show(this, $"删除手动地址 {host.DisplayAddress}？", "删除地址", MessageBoxButton.YesNo) != MessageBoxResult.Yes
-                )
-                    return;
-                profile.RemoveManual(host.ManualIndex);
-                ReloadDiscoveryTargets();
+            if (Prompt.Show(this, $"删除手动地址 {host.DisplayAddress}？此操作不会删除配对记录。",
+                "删除手动地址", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
-            }
-            viewModel.Reload();
+            profile.RemoveManual(host.ManualIndex);
+            ReloadDiscoveryTargets();
         });
 
-    private void Forget() =>
+    private void Forget_Click(object sender, RoutedEventArgs e) =>
         Guard(() =>
         {
-            if (Selected is not { Registered: true } host)
+            if (sender is not MenuItem { DataContext: ConsoleEntry { Registered: true } host })
                 return;
             if (
                 Prompt.Show(this, $"删除 {host.DisplayName} 的配对记录？再次串流需要重新配对。", "删除配对记录", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes
@@ -377,14 +385,15 @@ public partial class MainWindow : Window
                 return;
             viewModel.ResetRemoteHosts();
             profile.ClearPsn();
+            viewModel.UpdatePsnAccount();
             viewModel.Reload();
             viewModel.Status = "已清除 PSN 凭据。";
         });
 
-    private void EditPin() =>
+    private void EditPin_Click(object sender, RoutedEventArgs e) =>
         Guard(() =>
         {
-            if (Selected is not { Registered: true } host)
+            if (sender is not MenuItem { DataContext: ConsoleEntry { Registered: true } host })
                 return;
             var form = new Form(this, "设置登录 PIN · " + host.DisplayName, "保存");
             var input = form.Pin("主机登录 PIN（4 位数字）");
@@ -396,42 +405,19 @@ public partial class MainWindow : Window
             viewModel.Status = "登录 PIN 已保存，下次连接时使用。";
         });
 
-    private void Hidden_Click(object sender, RoutedEventArgs e) =>
-        Guard(() =>
-        {
-            var entries = profile
-                .HiddenConsoles()
-                .OrderBy(h => h.Value)
-                .ThenBy(h => h.Key)
-                .ToArray();
-            if (entries.Length == 0)
-            {
-                viewModel.Status = "没有已隐藏的主机。";
-                return;
-            }
-            bool privacy = profile
-                .Setting("streamer_mode", "false")
-                .Equals("true", StringComparison.OrdinalIgnoreCase);
-            var labels = entries
-                .Select(h => privacy ? (h.Value.Length == 0 ? "未命名主机" : h.Value) : $"{h.Value} · {h.Key}")
-                .ToArray();
-            var form = new Form(this, "已隐藏主机", "恢复显示");
-            var choice = form.Choice("选择要恢复的主机", labels, labels[0]);
-            if (!form.Accept())
-                return;
-            profile.SetHidden(entries[choice.SelectedIndex].Key, null);
-            viewModel.Reload();
-            viewModel.Status = "已恢复显示，发现该主机时会出现在列表中。";
-        });
+    private void PairHost_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { DataContext: ConsoleEntry { Registered: false } host })
+            Pair(host);
+    }
 
-    private void Pair() =>
+    private void Pair(ConsoleEntry? host) =>
         Guard(() =>
         {
-            var host = Selected;
             var device =
                 host == null
                     ? null
-                    : Psn.RegistrationDevice(host, profile.Consoles(viewModel.Discovered), viewModel.RemoteDevices);
+                    : host.Remote ?? Psn.RegistrationDevice(host, profile.Consoles(viewModel.Discovered), viewModel.RemoteDevices);
             if (host != null && device != null)
                 ChooseRegistration(host, device);
             else
@@ -441,7 +427,8 @@ public partial class MainWindow : Window
     private void ChooseRegistration(ConsoleEntry host, RemoteConsole device)
     {
         var registration = new Form(this, "注册 " + device.Name, "继续");
-        var method = registration.Choice("注册方式", new[] { "通过 PSN 自动注册", "使用主机上的配对码" }, "通过 PSN 自动注册");
+        const string psnMethod = "通过 PSN 自动注册并连接";
+        var method = registration.Choice("注册方式", new[] { psnMethod, "使用主机上的配对码" }, psnMethod);
         if (!registration.Accept())
             return;
         if (method.SelectedIndex == 1)
@@ -481,7 +468,10 @@ public partial class MainWindow : Window
                 viewModel.ResetRemoteHosts();
                 viewModel.Reload();
                 if (await PsnLogin.SignIn(form, profile))
+                {
+                    viewModel.UpdatePsnAccount();
                     id.Text = profile.Setting("psn_account_id", "");
+                }
                 _ = viewModel.RefreshRemoteHosts();
             }
             catch (Exception ex)
@@ -583,7 +573,8 @@ public partial class MainWindow : Window
     private void Host_DoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (
-            ItemsControl.ContainerFromElement(Hosts, e.OriginalSource as DependencyObject)
+            e.ChangedButton == MouseButton.Left
+            && ItemsControl.ContainerFromElement(Hosts, e.OriginalSource as DependencyObject)
                 is ListViewItem
             && viewModel.ConnectCommand.CanExecute(null)
         )
@@ -627,7 +618,6 @@ public partial class MainWindow : Window
             pausedDiscovery = true;
         }
         stream.StreamConnected += PauseDiscovery;
-        stream.PowerChangeSent += () => _ = viewModel.TrackPowerChange(host.Mac);
         try
         {
             if (remote != null)
@@ -641,8 +631,8 @@ public partial class MainWindow : Window
             {
                 Show();
                 Activate();
-                if (pausedDiscovery && viewModel.DiscoveryEnabled)
-                    Guard(StartDiscovery);
+                if (pausedDiscovery)
+                    Guard(ReloadDiscoveryTargets);
             }
         }
         if (stream.EndMessage != null)
@@ -676,7 +666,10 @@ public partial class MainWindow : Window
             viewModel.ResetRemoteHosts();
             viewModel.Reload();
             if (await PsnLogin.SignIn(this, profile))
+            {
+                viewModel.UpdatePsnAccount();
                 viewModel.Status = "PSN 登录完成，账号 ID 已保存。";
+            }
             _ = viewModel.RefreshRemoteHosts();
         }
         catch (Exception ex)
@@ -710,6 +703,7 @@ public partial class MainWindow : Window
             string token = await PsnLogin.ConnectionToken(this, profile, false);
             if (token.Length == 0)
                 return;
+            viewModel.UpdatePsnAccount();
             var paired = profile
                 .Consoles([])
                 .Where(h => h.Registered)
@@ -746,6 +740,8 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (ex is PsnAuthorizationExpiredException)
+                viewModel.UpdatePsnAccount(expired: true);
             viewModel.Status = "PSN 连接失败 · " + ex.Message;
         }
         finally

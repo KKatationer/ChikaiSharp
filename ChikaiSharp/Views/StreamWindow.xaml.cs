@@ -260,7 +260,7 @@ public partial class StreamWindow : Window
             suspend = 4,
             resumeSuspend = 7,
             resumeAutomatic = 18;
-        if (message != powerBroadcast || autoRegister || ended)
+        if (message != powerBroadcast || ended)
             return 0;
         if (code == suspend && (console.Connected || !connectionTask.IsCompleted || suspended))
         {
@@ -452,7 +452,7 @@ public partial class StreamWindow : Window
         var settings = videoSettings;
         var session = console.Current ?? throw new InvalidOperationException("串流会话尚未创建。");
         session.Token.ThrowIfCancellationRequested();
-        if (!autoRegister && (disabledTracks & 2) == 0)
+        if ((disabledTracks & 2) == 0)
         {
             StartWindowsVideo(
                 session,

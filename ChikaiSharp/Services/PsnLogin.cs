@@ -208,7 +208,7 @@ internal static class PsnLogin
             catch (JsonException) { }
         }
         if (!response.IsSuccessStatusCode)
-            throw new InvalidOperationException($"PSN 返回 HTTP {(int)response.StatusCode}。授权已过期时，请从“配置 → 登录 PSN”重新登录。");
+            throw new InvalidOperationException($"PSN 返回 HTTP {(int)response.StatusCode}。授权已过期时，请从主界面右上角重新登录 PSN。");
         using var body = await response.Content.ReadAsStreamAsync();
         return await JsonDocument.ParseAsync(body);
     }

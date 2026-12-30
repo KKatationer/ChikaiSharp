@@ -7,6 +7,17 @@ namespace ChikaiSharp.Test;
 public sealed class DiscoverySessionTests
 {
     [TestMethod]
+    public void DisabledLanScanOnlyStartsForAssociatedManualAddresses()
+    {
+        var manual = new ConsoleEntry("PS5", "127.0.0.1", "", "未知", true, false, 1);
+        var registered = manual with { Registered = true, Mac = "ABCDEF123456" };
+        using var idle = new DiscoverySession(action => action(), _ => { });
+        Assert.IsFalse(idle.Start([manual, registered with { ManualIndex = 0 }], scanLan: false));
+        using var directed = new DiscoverySession(action => action(), _ => { });
+        Assert.IsTrue(directed.Start([registered], scanLan: false));
+    }
+
+    [TestMethod]
     public void ManualAddressWinsUntilTheDirectedResultExpires()
     {
         var found = new FoundHost("192.0.2.1", "PS5", "ABCDEF123456", true, HostPower.Ready, "");

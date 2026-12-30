@@ -5,7 +5,6 @@ namespace ChikaiSharp.ViewModels;
 
 internal sealed class MainWindowViewModel : ObservableObject, IDisposable
 {
-    private readonly Dictionary<string, long> powerChanges = [];
     private CancellationTokenSource remoteLifetime = new CancellationTokenSource();
 
     internal Profile Profile
@@ -27,25 +26,20 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
     {
         get;
     }
-    public RelayCommand WakeCommand
-    {
-        get;
-    }
-    public RelayCommand DeleteCommand
-    {
-        get;
-    }
-    public RelayCommand ForgetCommand
-    {
-        get;
-    }
-    public RelayCommand PinCommand
-    {
-        get;
-    }
 
     public IReadOnlyList<ConsoleEntry> Hosts { get; private set; } = [];
     public bool IsEmpty => Hosts.Count == 0;
+
+    public bool PsnSignedIn { get; private set; }
+    public bool PsnExpired { get; private set; }
+
+    internal void UpdatePsnAccount(bool expired = false)
+    {
+        PsnSignedIn = !expired && HasPsnCredentials();
+        PsnExpired = expired;
+        Notify(nameof(PsnSignedIn));
+        Notify(nameof(PsnExpired));
+    }
 
     public string Status
     {
@@ -95,10 +89,8 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
 
     public bool CanOpenSettings => !IsPairing;
     public bool CanPair => CoreReady && !IsPairing;
-    public string ConnectLabel => SelectedHost is { Registered: false } ? "配对…" : "连接";
-    public string DeleteLabel => SelectedHost?.CanHide == true ? "隐藏主机" : "删除手动地址";
 
-    internal MainWindowViewModel(Profile profile, Action connect, Action pair, Action delete, Action forget, Action editPin)
+    internal MainWindowViewModel(Profile profile, Action connect, Action pair)
     {
         Profile = profile;
         PairCommand = new RelayCommand(pair, () => CanPair);
@@ -109,73 +101,30 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
             else
                 pair();
         }, () => CanPair && SelectedHost != null);
-        WakeCommand = new RelayCommand(Wake, () => CoreReady && SelectedHost is { Registered: true, Address.Length: > 0 });
-        DeleteCommand = new RelayCommand(delete, () => SelectedHost?.CanHide == true || SelectedHost?.ManualIndex > 0);
-        ForgetCommand = new RelayCommand(forget, () => !IsPairing && SelectedHost?.Registered == true);
-        PinCommand = new RelayCommand(editPin, () => SelectedHost?.Registered == true);
     }
 
     private void UpdateActions()
     {
-        Notify(nameof(ConnectLabel));
-        Notify(nameof(DeleteLabel));
         Notify(nameof(CanOpenSettings));
         Notify(nameof(CanPair));
         PairCommand.NotifyCanExecuteChanged();
         ConnectCommand.NotifyCanExecuteChanged();
-        WakeCommand.NotifyCanExecuteChanged();
-        DeleteCommand.NotifyCanExecuteChanged();
-        ForgetCommand.NotifyCanExecuteChanged();
-        PinCommand.NotifyCanExecuteChanged();
     }
 
     internal void Reload()
     {
         var items = Profile.Consoles(Discovered);
-        Psn.AddRemoteEntries(items, RemoteDevices, powerChanges.Keys);
+        Psn.AddRemoteEntries(items, RemoteDevices);
         var prior = SelectedHost;
-        var selection = items.Find(h => h.Mac == prior?.Mac && h.Address == prior?.Address)
-            ?? items.Find(h => h.Mac.Length != 0 && h.Mac == prior?.Mac)
-            ?? items.FirstOrDefault();
+        var selection = prior?.Remote is { } remote
+            ? items.Find(h => h.Remote != null && h.Remote.Uid.AsSpan().SequenceEqual(remote.Uid))
+            : items.Find(h => h.Remote == null && h.Mac == prior?.Mac && h.Address == prior?.Address);
+        selection ??= items.Find(h => h.Mac.Length != 0 && h.Mac == prior?.Mac) ?? items.FirstOrDefault();
 
         Hosts = items;
         Notify(nameof(Hosts));
         SelectedHost = selection;
         Notify(nameof(IsEmpty));
-    }
-
-    private void Wake()
-    {
-        if (SelectedHost is not { } host)
-            return;
-
-        try
-        {
-            ConsoleDevice.Wake(host.Address, Profile.Credential(host.Mac), host.Ps5);
-            _ = TrackPowerChange(host.Mac);
-            Status = "已发送唤醒请求。";
-        }
-        catch (Exception ex)
-        {
-            Status = ex.Message;
-        }
-    }
-
-    internal async Task TrackPowerChange(string mac)
-    {
-        if (mac.Length == 0)
-            return;
-        long deadline = Environment.TickCount64 + 10000;
-        bool first = powerChanges.TryAdd(mac, deadline);
-        powerChanges[mac] = deadline;
-        if (first)
-            Reload();
-        await Task.Delay(TimeSpan.FromSeconds(10));
-        if (powerChanges.TryGetValue(mac, out var current) && current == deadline)
-        {
-            powerChanges.Remove(mac);
-            Reload();
-        }
     }
 
     internal bool HasPsnCredentials() =>
@@ -204,13 +153,22 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
 
     private async Task<List<RemoteConsole>> LoadRemoteHosts(CancellationToken cancel)
     {
-        string token = await PsnLogin.AccessToken(Profile, cancel);
-        cancel.ThrowIfCancellationRequested();
-        var devices = token.Length == 0 ? [] : await Psn.DevicesAsync(token, false, cancel);
-        cancel.ThrowIfCancellationRequested();
-        RemoteDevices = devices;
-        Reload();
-        return devices;
+        try
+        {
+            string token = await PsnLogin.AccessToken(Profile, cancel);
+            cancel.ThrowIfCancellationRequested();
+            var devices = token.Length == 0 ? [] : await Psn.DevicesAsync(token, false, cancel);
+            cancel.ThrowIfCancellationRequested();
+            UpdatePsnAccount();
+            RemoteDevices = devices;
+            Reload();
+            return devices;
+        }
+        catch (PsnAuthorizationExpiredException) when (!cancel.IsCancellationRequested)
+        {
+            UpdatePsnAccount(expired: true);
+            throw;
+        }
     }
 
     internal async Task RefreshRemoteHosts()
@@ -249,7 +207,6 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
-        powerChanges.Clear();
         remoteLifetime.Cancel();
         remoteLifetime.Dispose();
     }

@@ -96,29 +96,6 @@ internal sealed class Profile
 
     private static bool Matches(byte[] bytes, string mac) => Convert.ToHexString(bytes).Equals(mac, StringComparison.OrdinalIgnoreCase);
 
-    public Dictionary<string, string> HiddenConsoles()
-    {
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var host in Read().HiddenHosts)
-            result[Convert.ToHexString(host.Mac)] = host.Name;
-        return result;
-    }
-
-    public void SetHidden(string mac, string? name, bool addIfMissing = false)
-    {
-        if (mac.Length != 12 || !mac.All(char.IsAsciiHexDigit))
-            throw new ArgumentException("主机标识无效。");
-
-        Update(data =>
-        {
-            if (addIfMissing && name != null && data.RegisteredHosts.Any(h => Matches(h.Mac, mac)))
-                return;
-            int removed = data.HiddenHosts.RemoveAll(h => Matches(h.Mac, mac));
-            if (name != null && (removed > 0 || addIfMissing))
-                data.HiddenHosts.Add(new(Convert.FromHexString(mac), name));
-        });
-    }
-
     public List<ConsoleEntry> Consoles(IReadOnlyList<FoundHost> discovered)
     {
         var data = Read();
@@ -126,17 +103,6 @@ internal sealed class Profile
         foreach (var host in discovered)
         {
             var match = data.RegisteredHosts.Find(h => Matches(h.Mac, host.Mac));
-            var hidden = data.HiddenHosts.Find(h => Matches(h.Mac, host.Mac));
-            if (hidden != null)
-            {
-                if (match == null)
-                {
-                    if (hidden.Name != host.Name)
-                        SetHidden(host.Mac, host.Name);
-                    continue;
-                }
-                SetHidden(host.Mac, null);
-            }
             string state = host.Power switch
             {
                 HostPower.Ready => "在线",
@@ -168,7 +134,7 @@ internal sealed class Profile
                     match?.Name ?? host.Address,
                     host.Address,
                     match == null ? "" : Convert.ToHexString(match.Mac),
-                    "手动地址",
+                    "未知",
                     match?.Ps5 ?? false,
                     match != null,
                     host.Id));
@@ -179,7 +145,7 @@ internal sealed class Profile
                 host.Name,
                 "",
                 Convert.ToHexString(host.Mac),
-                "地址未知",
+                "未知",
                 host.Ps5,
                 true));
         }
@@ -201,6 +167,24 @@ internal sealed class Profile
     }
 
     public void AddManual(string address, string mac) => Update(data => AddManual(data, address, Convert.FromHexString(mac)));
+
+    internal void SaveManual(ConsoleEntry target, string address) => Update(data =>
+    {
+        int id = target.ManualIndex;
+        var hosts = data.ManualHosts;
+        if (hosts.Any(h => h.Id != id && h.Address.Equals(address, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("该地址已存在，请右键对应主机编辑地址。");
+
+        if (id == 0)
+        {
+            AddManual(data, address, Convert.FromHexString(target.Mac));
+            return;
+        }
+        int index = hosts.FindIndex(h => h.Id == id);
+        if (index < 0)
+            throw new InvalidOperationException("该手动地址已被删除，请重新添加。");
+        hosts[index] = hosts[index] with { Address = address };
+    });
 
     public void RemoveManual(int index) => Update(data => data.ManualHosts.RemoveAll(h => h.Id == index));
 

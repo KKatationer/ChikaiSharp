@@ -260,7 +260,7 @@ internal sealed class ConsoleDevice(ConsoleEntry host, byte[] regKey, byte[] key
         }
     }
 
-    internal async Task ConnectRemoteAsync(Profile profile, RemoteConsole device, bool registerOnly, int? udpBindings, Func<CancellationToken, Task<string>> login, Action<int> stageChanged, Action<LocalSessionRequest, byte[], byte[]> start, CancellationToken cancel)
+    internal async Task ConnectRemoteAsync(Profile profile, RemoteConsole device, bool saveRegistration, int? udpBindings, Func<CancellationToken, Task<string>> login, Action<int> stageChanged, Action<LocalSessionRequest, byte[], byte[]> start, CancellationToken cancel)
     {
         if (connecting)
             throw new InvalidOperationException("主机已有连接。");
@@ -319,21 +319,27 @@ internal sealed class ConsoleDevice(ConsoleEntry host, byte[] regKey, byte[] key
 
         token.ThrowIfCancellationRequested();
         CheckAccount(profile, account);
-        if (registerOnly)
+        var request = await OpenRemoteAsync(profile, registration, saveRegistration, remote.OpenAsync, token);
+        token.ThrowIfCancellationRequested();
+        CheckAccount(profile, account);
+        start(request, registration.RegKey, registration.Key);
+    }
+
+    internal Task<LocalSessionRequest> OpenRemoteAsync(Profile profile, PairedHost registration, bool saveRegistration,
+        Func<byte[], Action, CancellationToken, Task<LocalSessionRequest>> open, CancellationToken token)
+    {
+        if (saveRegistration)
         {
             string mac = Convert.ToHexString(registration.Mac);
             if (!profile.Consoles([]).Any(entry => entry.Registered && entry.Mac.Equals(mac, StringComparison.OrdinalIgnoreCase)))
                 profile.StoreRegistration("", registration);
 
-            status($"已注册 {registration.Name}。关闭此窗口后可从 PSN 远程连接。");
-            return;
+            status($"已注册 {registration.Name}，正在通过 PSN 连接…");
         }
+        else
+            status("正在协商 PSN 远程会话…");
 
-        status("正在协商 PSN 远程会话…");
-        var request = await remote.OpenAsync(registration.RegKey, WaitingForRelease, token);
-        token.ThrowIfCancellationRequested();
-        CheckAccount(profile, account);
-        start(request, registration.RegKey, registration.Key);
+        return open(registration.RegKey, WaitingForRelease, token);
     }
 
     internal bool Accept(StreamingSession source, SessionEvent kind, string? detail)

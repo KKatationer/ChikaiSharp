@@ -50,36 +50,25 @@ internal static class Psn
         return matches.Length == 1 ? matches[0] : null;
     }
 
-    internal static void AddRemoteEntries(List<ConsoleEntry> entries, IReadOnlyList<RemoteConsole> devices, ICollection<string>? changingPower = null)
+    internal static void AddRemoteEntries(List<ConsoleEntry> entries, IReadOnlyList<RemoteConsole> devices)
     {
-        foreach (
-            var device in devices.Where(d => d.Ps5).DistinctBy(d => Convert.ToHexString(d.Uid))
-        )
+        var consoles = devices.Where(d => d.Ps5).DistinctBy(d => Convert.ToHexString(d.Uid)).ToList();
+        foreach (var device in consoles)
         {
             var matches = entries
                 .Where(h => h.Registered && h.Ps5 && h.Name == device.Name && h.Remote == null)
+                .DistinctBy(h => h.Mac)
                 .ToList();
-            if (
-                matches.Count == 0
-                || matches.Any(h => h.Discovered || changingPower?.Contains(h.Mac) == true)
-            )
-                continue;
-            if (
-                matches.Select(h => h.Mac).Distinct().Count() != 1
-                || devices.Count(d => d.Ps5 && d.Name == device.Name) != 1
-            )
-                continue;
-            var remote = matches[0] with
+            var paired = matches.Count == 1 && consoles.Count(d => d.Name == device.Name) == 1
+                ? matches[0] : null;
+            // Only replace an addressless pairing placeholder, never a local connection.
+            if (paired != null)
+                entries.RemoveAll(h => h.Mac == paired.Mac && h.Address.Length == 0 && h.Remote == null);
+            entries.Add(new ConsoleEntry(device.Name, "", paired?.Mac ?? "", "PSN远程", true, paired != null)
             {
                 Remote = device,
-                State = "PSN 远程",
-                Address = "",
-                ManualIndex = 0,
-                Game = "",
-                TitleId = "",
-            };
-            entries.RemoveAll(h => h.Mac == remote.Mac && h.Address.Length == 0);
-            entries.Add(remote);
+                StreamerMode = paired?.StreamerMode ?? false,
+            });
         }
     }
 

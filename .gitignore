@@ -1,7 +1,4 @@
-artifacts/
-/toolchain/
 bin/
 obj/
 .vs/
 *.user
-__pycache__/
