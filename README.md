@@ -63,7 +63,7 @@ ChikaiSharp 是一款面向 **Windows x64** 的非官方 PlayStation 远程游�
 | `h265` | PS5 默认编码，输出 SDR | HEVC 解码器和 NV12 |
 | `h265_hdr` | PS5 HDR 输入 | HEVC Main10、P010 和显卡色彩转换支持 |
 
-Windows 已开启 HDR 时，客户端会向兼容显示器请求 HDR10 输出；在 SDR 显示器上由显卡转换到 BT.709。客户端不会修改系统 HDR 开关。
+Windows 已开启 HDR 时，客户端会向兼容显示器请求 HDR10 输出；在 SDR 显示器上由显卡转换到 BT.709。
 
 ### 声音和手柄
 
@@ -101,11 +101,9 @@ dotnet publish .\ChikaiSharp\ChikaiSharp.csproj -c Release -p:PublishProfile=Fol
 
 发布完成后，打开 `ChikaiSharp\bin\Publish`，运行其中的 `ChikaiSharp.exe`。
 
-验证视频积压恢复时，需要一台已配对、已开机并已保存局域网地址的 PS5。在 PowerShell 中设置 `$env:CHIKAI_TEST_SCENARIO='backlog'`，再执行 `dotnet test .\ChikaiSharp.Test\ChikaiSharp.Test.csproj --filter FullyQualifiedName=ChikaiSharp.Test.LiveTests.SelectedDeviceScenario --logger 'console;verbosity=detailed'`。测试在同一会话内暂停视频消费 500 和 1500 毫秒，分别记录恢复显示耗时、跳帧和关键帧请求。完成后执行 `Remove-Item Env:CHIKAI_TEST_SCENARIO`。
-
 ## 项目结构与技术栈
 
-ChikaiSharp 基于 .NET 10 的 WPF 架构。局域网与 PSN 共用托管串流管线。视频通过 Media Foundation 硬件解码并使用 Direct3D 11 显示。Windows x64 播放解码和麦克风编码均使用随单文件发布并自动提取的 libopus。主解码器和备用补音解码器各自维护状态。麦克风按 48 kHz 双声道、32 kbit/s 固定码率编码，每 10 毫秒输出 40 字节。音频通过 NAudio.Wasapi 接入 Windows 共享模式。分发时请附带 [libopus 许可声明](ChikaiSharp/Opus-LICENSE.txt)。
+ChikaiSharp 基于 .NET 10 的 WPF 架构。局域网与 PSN 共用托管串流管线。视频通过 Media Foundation 硬件解码并使用 Direct3D 11 显示。
 
 | 路径 | 内容 |
 | --- | --- |
