@@ -285,7 +285,7 @@ public sealed class LiveTests
                     Assert.IsNotNull(window.Session);
                     var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     window.Closed += (_, _) => disconnected.TrySetResult();
-                    Assert.AreEqual(0, window.Session.Command(LanControl.UiCommand.Standby));
+                    Assert.AreEqual(0, window.Session.Command(ControlSession.UiCommand.Standby));
                     Console.WriteLine("PSN standby command sent");
                     await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(30));
                     return;

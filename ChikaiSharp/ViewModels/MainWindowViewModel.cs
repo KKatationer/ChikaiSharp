@@ -1,36 +1,34 @@
 using ChikaiSharp.Models;
 using ChikaiSharp.Services;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Text.Json;
 
 namespace ChikaiSharp.ViewModels;
 
 internal sealed class MainWindowViewModel : ObservableObject, IDisposable
 {
-    private CancellationTokenSource remoteLifetime = new CancellationTokenSource();
+    private CancellationTokenSource remoteLifetime = new();
 
-    internal Profile Profile
-    {
-        get;
-    }
+    internal Profile Profile { get; }
+
     internal List<FoundHost> Discovered { get; set; } = [];
-    internal List<RemoteConsole> RemoteDevices { get; set; } = [];
-    internal Task<List<RemoteConsole>>? RemoteQuery
-    {
-        get; private set;
-    }
 
-    public RelayCommand ConnectCommand
-    {
-        get;
-    }
-    public RelayCommand PairCommand
-    {
-        get;
-    }
+    internal List<RemoteConsole> RemoteDevices { get; set; } = [];
+
+    internal Task<List<RemoteConsole>>? RemoteQuery { get; private set; }
+
+    public RelayCommand ConnectCommand { get; }
+
+    public RelayCommand PairCommand { get; }
 
     public IReadOnlyList<ConsoleEntry> Hosts { get; private set; } = [];
+
     public bool IsEmpty => Hosts.Count == 0;
 
     public bool PsnSignedIn { get; private set; }
+
     public bool PsnExpired { get; private set; }
 
     internal void UpdatePsnAccount(bool expired = false)
@@ -88,6 +86,7 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     public bool CanOpenSettings => !IsPairing;
+
     public bool CanPair => CoreReady && !IsPairing;
 
     internal MainWindowViewModel(Profile profile, Action connect, Action pair)
@@ -127,37 +126,42 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
         Notify(nameof(IsEmpty));
     }
 
-    internal async Task<ConsoleEntry> FindAutomaticHostAsync(ConsoleEntry target, IReadOnlyList<ConsoleEntry> entries,
-        Func<FoundHost?> directed, Action searchingPsn, Func<Task<List<RemoteConsole>>> interactive, CancellationToken cancel)
+    internal async Task<ConsoleEntry> FindAutomaticHostAsync(ConsoleEntry target, IReadOnlyList<ConsoleEntry> entries, Func<FoundHost?> directed, Action searchingPsn, Func<Task<List<RemoteConsole>>> interactive, CancellationToken cancel)
     {
         ConsoleEntry? Local()
         {
-            var found = Discovered.FirstOrDefault(h => h.Mac == target.Mac && h.Ps5 == target.Ps5
-                && h.Power != HostPower.Unknown) ?? directed();
+            var found = Discovered.FirstOrDefault(h =>
+                h.Mac == target.Mac &&
+                h.Ps5 == target.Ps5 &&
+                h.Power != HostPower.Unknown) ?? directed();
             return found == null ? null : target with { Address = found.Address, Power = found.Power };
         }
 
         cancel.ThrowIfCancellationRequested();
         var clock = System.Diagnostics.Stopwatch.StartNew();
+
         ConsoleEntry? host;
         while ((host = Local()) == null && clock.Elapsed < TimeSpan.FromSeconds(5))
             await Task.Delay(150, cancel);
+
         if (host != null)
             return host;
+
         if (!target.Ps5 && target.Address.Length > 0)
             return target;
 
         searchingPsn();
         var devices = await AutomaticDevicesAsync(target, Local, interactive, cancel);
         cancel.ThrowIfCancellationRequested();
+
         if (!target.Ps5 && HasPsnCredentials() && !devices.Any(d => !d.Ps5))
             devices = [.. devices, Psn.PrimaryPs4()];
+
         return Local() ?? Psn.AutomaticRoute(target, devices, entries)
             ?? throw new InvalidOperationException("PSN 未找到所选主机。");
     }
 
-    private async Task<List<RemoteConsole>> AutomaticDevicesAsync(ConsoleEntry target, Func<ConsoleEntry?> local,
-        Func<Task<List<RemoteConsole>>> interactive, CancellationToken cancel)
+    private async Task<List<RemoteConsole>> AutomaticDevicesAsync(ConsoleEntry target, Func<ConsoleEntry?> local, Func<Task<List<RemoteConsole>>> interactive, CancellationToken cancel)
     {
         try
         {
@@ -169,6 +173,7 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
                     return [];
                 await Task.WhenAny(lookup, Task.Delay(150, cancel));
             }
+
             var devices = await lookup;
             if (target.Address.Length > 0 || HasPsnCredentials())
                 return devices;
@@ -177,21 +182,19 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
         {
             UpdatePsnAccount(expired: true);
         }
-        catch (Exception ex) when (target.Address.Length > 0 && !cancel.IsCancellationRequested
-            && ex is System.Net.Http.HttpRequestException or OperationCanceledException or TimeoutException
-                or PsnAuthorizationExpiredException or System.Text.Json.JsonException or FormatException
-                or InvalidOperationException or System.IO.IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (target.Address.Length > 0 && !cancel.IsCancellationRequested &&
+            ex is HttpRequestException or OperationCanceledException or TimeoutException
+            or PsnAuthorizationExpiredException or JsonException or FormatException
+            or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
-            System.Diagnostics.Trace.WriteLine("PSN 查询失败，尝试手动地址 · " + ex.Message);
+            Trace.WriteLine("PSN 查询失败，尝试手动地址 · " + ex.Message);
             return [];
         }
         cancel.ThrowIfCancellationRequested();
         return await interactive();
     }
 
-    internal bool HasPsnCredentials() =>
-        Profile.Setting("psn_auth_token", "").Length != 0
-        || Profile.Setting("psn_refresh_token", "").Length != 0;
+    internal bool HasPsnCredentials() => Profile.Setting("psn_auth_token", "").Length != 0 || Profile.Setting("psn_refresh_token", "").Length != 0;
 
     internal void ResetRemoteHosts()
     {
@@ -206,10 +209,13 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (!HasPsnCredentials())
             return Task.FromResult(new List<RemoteConsole>());
+
         if (RemoteQuery is { IsCompleted: false })
             return RemoteQuery;
+
         if (RemoteQuery is { IsCompletedSuccessfully: true })
             return Task.FromResult(RemoteDevices);
+
         return RemoteQuery = LoadRemoteHosts(remoteLifetime.Token);
     }
 
@@ -242,7 +248,7 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            System.Diagnostics.Trace.WriteLine("PSN 主机列表刷新失败 · " + ex.Message);
+            Trace.WriteLine("PSN 主机列表刷新失败 · " + ex.Message);
         }
     }
 
@@ -250,9 +256,11 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (!HasPsnCredentials())
             return;
+
         var cancel = remoteLifetime.Token;
         if (RemoteQuery?.IsCompleted != false)
             RemoteQuery = null;
+
         try
         {
             await QueryRemoteHosts();

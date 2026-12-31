@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using ChikaiSharp.Models;
 using ChikaiSharp.Services;
 using static System.Buffers.Binary.BinaryPrimitives;
 
@@ -183,7 +184,7 @@ public sealed class PsnTests
         using var aes = Aes.Create();
         bool ps5 = target == 1000100;
         var inputs = new PsnRegistrationContext(IPAddress.Loopback, Range(0), Range(16), Range(32));
-        var request = LocalRegistration.Request(target, new byte[8], null, 0, Range(0), aes, inputs);
+        var request = ConsoleRegistration.Request(target, new byte[8], null, 0, Range(0), aes, inputs);
         Assert.AreEqual(expected, Convert.ToHexString(aes.Key));
         int start = request.AsSpan().IndexOf("\r\n\r\n"u8) + 4;
         Assert.IsTrue(request.AsSpan(0, start).IndexOf("HOST: 127.0.0.1\r\n"u8) >= 0);
@@ -193,7 +194,7 @@ public sealed class PsnTests
         var clear = Encoding.ASCII.GetBytes($"{model}-Mac: 010203040506\r\n{model}-RegistKey: 4142\r\n" + "RP-Key: 000102030405060708090a0b0c0d0e0f\r\n");
         var body = aes.EncryptCfb(clear, aes.IV, PaddingMode.Zeros, 128)[..clear.Length];
         using var stream = new MemoryStream([.. Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {body.Length}\r\n\r\n"), .. body,]);
-        var result = await LocalRegistration.Response(stream, aes, target, default);
+        var result = await ConsoleRegistration.Response(stream, aes, target, default);
         Assert.AreEqual("", result.Pin);
         Assert.AreEqual(target, result.Target);
         CollectionAssert.AreEqual(Range(0), result.Key);
@@ -244,7 +245,7 @@ public sealed class PsnTests
         var session = await opening;
         Assert.AreEqual(1, waits);
         CollectionAssert.AreEqual(Range(0), session.Nonce);
-        using var control = new LocalControl(session.Address);
+        using var control = new ControlChannel(session.Address);
         remote.Attach(control);
         var ctrl = control.OpenAsync([1], new byte[512]);
         await Handshake();
@@ -252,11 +253,11 @@ public sealed class PsnTests
         await Reply(0x0230, 65534, "HTTP/1.1 200 OK\r\n\r\n"u8.ToArray());
         await Receive(0x24);
         await ctrl;
-        Assert.AreNotEqual(LocalControl.Decision.LoggedIn, control.Message(5, [1]));
-        Assert.AreEqual(LocalControl.Decision.LoggedIn, control.Message(5, [0]));
-        Assert.AreEqual(LocalControl.Decision.Invalid, control.Message(0x33, [0]));
-        Assert.AreEqual(LocalControl.Decision.Ready, control.Message(0x33, "\0abcdefghijklmnopqrstuvwxyz"u8));
-        Assert.AreEqual(LocalControl.Decision.Ignore, control.Message(0x33, "\0abcdefghijklmnopqrstuvwxyz"u8));
+        Assert.AreNotEqual(ControlChannel.Decision.LoggedIn, control.Message(5, [1]));
+        Assert.AreEqual(ControlChannel.Decision.LoggedIn, control.Message(5, [0]));
+        Assert.AreEqual(ControlChannel.Decision.Invalid, control.Message(0x33, [0]));
+        Assert.AreEqual(ControlChannel.Decision.Ready, control.Message(0x33, "\0abcdefghijklmnopqrstuvwxyz"u8));
+        Assert.AreEqual(ControlChannel.Decision.Ignore, control.Message(0x33, "\0abcdefghijklmnopqrstuvwxyz"u8));
         var switching = Task.Run(() => remote.Switch(token), token);
         var command = await Receive(2);
         Assert.AreEqual((ushort)13, ReadUInt16BigEndian(command.AsSpan(14)));
@@ -267,7 +268,7 @@ public sealed class PsnTests
         Assert.AreEqual((byte)0xfe, buffer[5]);
         Assert.AreEqual(8, await remote.ReceiveAsync(buffer, token));
         Assert.AreEqual((byte)0x34, buffer[5]);
-        Assert.AreEqual(LocalControl.Decision.Switch, control.Message(0x34, []));
+        Assert.AreEqual(ControlChannel.Decision.Switch, control.Message(0x34, []));
         await switching;
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
         var read = remote.ReceiveAsync(buffer, cancel.Token);

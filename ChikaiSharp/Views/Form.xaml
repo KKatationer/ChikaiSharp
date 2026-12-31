@@ -1,0 +1,26 @@
+<Window x:Class="ChikaiSharp.Views.Form" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="520" d:Title="编辑地址"
+        Style="{DynamicResource {x:Type Window}}">
+    <DockPanel>
+        <StackPanel DockPanel.Dock="Bottom" Margin="20,10,20,14">
+            <TextBlock Text="{Binding Error}" Foreground="Firebrick" TextWrapping="Wrap"
+                       d:Text="请输入有效的主机地址。" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,3,0,0">
+                <Button x:Name="accept" d:Content="保存" IsDefault="True" Margin="0,0,8,0"
+                        Style="{DynamicResource PrimaryButton}" Command="{Binding AcceptCommand}" />
+                <Button Content="取消" IsCancel="True" Margin="0"
+                        Width="{Binding ActualWidth, ElementName=accept}" />
+            </StackPanel>
+        </StackPanel>
+        <ScrollViewer Background="White" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="fields" Margin="22,10,22,18">
+                <d:Label Content="主机地址" FontWeight="SemiBold" Padding="0,10,0,4" />
+                <d:TextBox Text="192.168.1.10" MinHeight="34" Style="{DynamicResource FormInput}" />
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

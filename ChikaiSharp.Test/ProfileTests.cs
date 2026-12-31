@@ -190,12 +190,12 @@ public sealed class ProfileTests
         var registration = new PairedHost(1000000, "PS5", Convert.FromHexString(mac),
             "0123456789abcdef"u8.ToArray(), new byte[16], 0, "", "", "", "", "");
 
-        Task<LocalSessionRequest> Open(byte[] key, Action waiting, CancellationToken token)
+        Task<SessionRequest> Open(byte[] key, Action waiting, CancellationToken token)
         {
             CollectionAssert.AreEqual(registration.RegKey, key);
             Assert.AreEqual(mac, device.Mac);
             Assert.IsTrue(profile.Consoles([]).Single(c => c.Mac == mac).Registered);
-            return Task.FromException<LocalSessionRequest>(new TimeoutException());
+            return Task.FromException<SessionRequest>(new TimeoutException());
         }
 
         await Assert.ThrowsExactlyAsync<TimeoutException>(() =>

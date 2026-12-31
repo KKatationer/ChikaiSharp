@@ -3,8 +3,9 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using ChikaiSharp.Models;
 using ChikaiSharp.Services;
-using Step = ChikaiSharp.Services.LocalSession.Step;
+using Step = ChikaiSharp.Services.TransportSession.Step;
 
 namespace ChikaiSharp.Test;
 
@@ -216,7 +217,7 @@ public sealed class MediaChecks
     [TestMethod]
     public void FeedbackMatchesControllerVectors()
     {
-        var state = ControllerFeedback.State.Idle;
+        var state = ControllerState.Idle;
         byte[] packet = new byte[64];
         foreach (bool ps5 in new[] { false, true })
         {
@@ -243,9 +244,9 @@ public sealed class MediaChecks
         var feedback = new ControllerFeedback(true);
         if (feedback.Next(packet, 0, out _) != 40)
             throw new InvalidDataException("Missing idle feedback");
-        state = ControllerFeedback.State.Idle;
+        state = ControllerState.Idle;
         state.Buttons = 1;
-        state.First = new ControllerFeedback.Touch
+        state.First = new ControllerTouch
         {
             Id = 3,
             X = 0x123,
@@ -270,7 +271,7 @@ public sealed class MediaChecks
         History(1, 0, "D003123234");
         History(1, 1, "8088FFD003123234");
         History(1, 2, "80875E8088FFD003123234");
-        feedback.Update(ControllerFeedback.State.Idle);
+        feedback.Update(ControllerState.Idle);
         History(2, 3, "80880080875E8088FFD003123234");
         History(2, 4, "C00312323480880080875E8088FFD003123234");
         const string released = "808700C00312323480880080875E8088FFD003123234";
@@ -316,7 +317,7 @@ public sealed class MediaChecks
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        using var control = new LocalControl("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port);
+        using var control = new ControlChannel("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port);
         var opening = control.OpenAsync([1], new byte[512]);
         using var peer = await listener.AcceptTcpClientAsync(token);
         var stream = peer.GetStream();
@@ -354,7 +355,7 @@ public sealed class MediaChecks
                 return -1;
             return step == failure && step != Step.Control ? -1 : 0;
         }
-        using var lan = new LocalSession(Invoke, control, true, 0.05);
+        using var lan = new TransportSession(Invoke, control, true, 0.05);
         await reached.Task.WaitAsync(token);
         if (failure == null)
             control.Queue(0x50, []);

@@ -24,7 +24,7 @@ public sealed class RegistrationTests
     {
         using var aes = Aes.Create();
         byte[] nonce = Enumerable.Range(0, 16).Select(i => (byte)i).ToArray();
-        var request = LocalRegistration.Request(target, Account, Online(target), Pin, nonce, aes);
+        var request = ConsoleRegistration.Request(target, Account, Online(target), Pin, nonce, aes);
         Assert.AreEqual(expected, Convert.ToHexStringLower(SHA256.HashData(request)));
     }
 
@@ -37,7 +37,7 @@ public sealed class RegistrationTests
     public async Task RejectInvalidOnlineId(string id)
     {
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            LocalRegistration.RegisterAsync("127.0.0.1", 800, Account, id, Pin, default));
+            ConsoleRegistration.RegisterAsync("127.0.0.1", 800, Account, id, Pin, default));
     }
 
     [TestMethod]
@@ -47,7 +47,7 @@ public sealed class RegistrationTests
         var token = deadline.Token;
         using var peer = new UdpClient(Endpoint);
         using var other = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        var search = LocalRegistration.DiscoverAsync(Endpoint, true, true, token);
+        var search = ConsoleRegistration.DiscoverAsync(Endpoint, true, true, token);
         var probe = await peer.ReceiveAsync(token);
         CollectionAssert.AreEqual("SRC3\0"u8.ToArray(), probe.Buffer);
         await other.SendAsync("RES3"u8.ToArray(), probe.RemoteEndPoint, token);
@@ -87,7 +87,7 @@ public sealed class RegistrationTests
         var token = deadline.Token;
         bool ps5 = target == 1000100;
         int version = ps5 ? 3 : 2;
-        var registration = LocalRegistration.RegisterAsync(
+        var registration = ConsoleRegistration.RegisterAsync(
             "127.0.0.1",
             target,
             Account,
@@ -109,13 +109,13 @@ public sealed class RegistrationTests
         var stream = peer.GetStream();
         using var aes = Aes.Create();
         var wire = new byte[
-            LocalRegistration
+            ConsoleRegistration
                 .Request(target, Account, Online(target), Pin, new byte[16], aes)
                 .Length
         ];
         await stream.ReadExactlyAsync(wire, token);
         var nonce = ReadNonce(wire, target);
-        CollectionAssert.AreEqual(LocalRegistration.Request(target, Account, Online(target), Pin, nonce, aes), wire);
+        CollectionAssert.AreEqual(ConsoleRegistration.Request(target, Account, Online(target), Pin, nonce, aes), wire);
         var model = ps5 ? "PS5" : "PS4";
         var mac = scenario == "invalidMac" ? "01" : "010203040506";
         var plain = Encoding.ASCII.GetBytes($"{model}-Mac: {mac}\r\n{model}-Nickname: Test\r\n{model}-RegistKey: 6162\r\n" + "RP-Key: 000102030405060708090a0b0c0d0e0f\r\nRP-KeyType: 0x10\r\n");

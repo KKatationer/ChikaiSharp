@@ -1,7 +1,6 @@
 using ChikaiSharp.Models;
 using ChikaiSharp.Services;
 using ChikaiSharp.ViewModels;
-using PictureMode = ChikaiSharp.Services.StreamVideoView.PictureMode;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -72,8 +71,8 @@ public partial class StreamWindow : Window
     internal Task Stopped => lifecycle.Stopped;
     internal bool Released => console.Current == null && !videoView.HasSurface && Stopped.IsCompletedSuccessfully;
     internal bool Canceled => cancelRequested;
-    internal LocalControl? ControlChannel => Session?.Control;
-    internal LocalSession? Session => console.Session;
+    internal ControlChannel? ControlChannel => Session?.Control;
+    internal TransportSession? Session => console.Session;
     internal VideoPacketReceiver? Receiver => Video?.Receiver;
     internal WindowsAudio? Audio => console.Current?.Audio;
     internal int DeviceFailures => deviceFailures;
@@ -342,7 +341,7 @@ public partial class StreamWindow : Window
         return PsnLogin.ConnectionToken(this, streamProfile, cancel);
     }
 
-    private void StartSession(LocalSessionRequest local, byte[] regKey, byte[] sessionKey, string outputDevice)
+    private void StartSession(SessionRequest local, byte[] regKey, byte[] sessionKey, string outputDevice)
     {
         var settings = videoSettings;
         var session = console.Current ?? throw new InvalidOperationException("串流会话尚未创建。");
@@ -392,7 +391,7 @@ public partial class StreamWindow : Window
     private Task ConnectToConsoleAsync(CancellationToken cancel)
     {
         string outputDevice = streamProfile.AudioOutputDevice;
-        void Start(LocalSessionRequest request, byte[] registration, byte[] key) =>
+        void Start(SessionRequest request, byte[] registration, byte[] key) =>
             StartSession(request, registration, key, outputDevice);
 
         if (remote == null)

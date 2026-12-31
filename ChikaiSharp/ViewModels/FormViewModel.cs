@@ -1,17 +1,10 @@
-using ChikaiSharp.Services;
-
 namespace ChikaiSharp.ViewModels;
 
 internal sealed class FormViewModel : ObservableObject
 {
-    public RelayCommand AcceptCommand
-    {
-        get;
-    }
-    internal Func<string?>? Validate
-    {
-        get; set;
-    }
+    internal Func<string?>? Validate { get; set; }
+
+    public RelayCommand AcceptCommand { get; }
 
     public string Error
     {

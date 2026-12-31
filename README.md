@@ -108,10 +108,10 @@ ChikaiSharp 基于 .NET 10 的 WPF 架构。局域网与 PSN 共用托管串流�
 
 | 路径 | 内容 |
 | --- | --- |
-| [ChikaiSharp](ChikaiSharp/) | C# / WPF 桌面应用，包括主界面、设置、账号管理和串流窗口 |
-| [视图](ChikaiSharp/Views/) | 窗口、控件、对话框和设置界面统一放在此目录，使用 `ChikaiSharp.Views` 命名空间 |
-| [协议定义](ChikaiSharp/Protocol/takion.proto) | 生成 C# 消息类型，来源为 [chiaki-ng 1.10.1](https://github.com/chiaki-ng/chiaki-ng) |
+| [本体](ChikaiSharp/) | C# / WPF 桌面应用，包括主界面、设置、账号管理和串流窗口 |
+| [视图](ChikaiSharp/Views/) | XAML 及后台代码放在视图根目录 |
+| [协议定义](ChikaiSharp.Protocol/takion.proto) | 生成 C# 消息类型 |
 | [服务层](ChikaiSharp/Services/) | 局域网、PSN、视频、音频与手柄 |
-| [ChikaiSharp.Test](ChikaiSharp.Test/) | MSTest 回归测试、固定向量和显式启用的设备测试，不进入正式发布版 |
+| [测试](ChikaiSharp.Test/) | MSTest 回归测试、固定向量和显式启用的设备测试 |
 
 协议移植基于 [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng)，ChikaiSharp 与 Sony Interactive Entertainment 无隶属关系。

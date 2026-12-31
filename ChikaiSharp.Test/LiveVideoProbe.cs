@@ -275,7 +275,7 @@ internal sealed class LiveVideoProbe : HwndHost
             }
         }
         var receiver = new VideoPacketReceiver();
-        bool Drop(LanAv packet)
+        bool Drop(MediaPacket packet)
         {
             if (requests == 1)
             {
@@ -310,12 +310,12 @@ internal sealed class LiveVideoProbe : HwndHost
             return false;
         }
         cancel.ThrowIfCancellationRequested();
-        var local = LocalSessionRequest
+        var local = SessionRequest
             .OpenAsync(host.Address, true, credentials.RegKey, cancel)
             .GetAwaiter()
             .GetResult();
         cancel.ThrowIfCancellationRequested();
-        using var control = new LocalControl(local.Address) { PromptPin = _ => status(-1) };
+        using var control = new ControlChannel(local.Address) { PromptPin = _ => status(-1) };
         void Notify(int kind, string? detail)
         {
             if (kind is 1 or 2 or 3 or 5 or 14)
@@ -327,7 +327,7 @@ internal sealed class LiveVideoProbe : HwndHost
                     _ => 3,
                 });
         }
-        using var ctrl = new LanControl(
+        using var ctrl = new ControlSession(
             control,
             local.Target,
             local.Nonce,
@@ -373,12 +373,12 @@ internal sealed class LiveVideoProbe : HwndHost
             }
             try
             {
-                using var live = new LanStream(control, ctrl, true, 4, 60, 15000, false,
+                using var live = new MediaSession(control, ctrl, true, 4, 60, 15000, false,
                     (video.Receiver, video.Callback), (_, _, _) => { }, Notify)
                 {
                     KeyframeRequested = () => Interlocked.Increment(ref requests),
                 };
-                using var session = new LocalSession(live.Invoke, control, true, 0.05);
+                using var session = new TransportSession(live.Invoke, control, true, 0.05);
                 done.Wait(lifetime.Token);
                 Console.WriteLine($"shown={shown} skipped={video.Skipped} pending={video.Pending} idrRequests={requests} lost={live.Lost} heartbeats={session.Heartbeats}");
                 return recoveries == 2 && video.Pending < 24 && live.Lost == 0
@@ -389,7 +389,7 @@ internal sealed class LiveVideoProbe : HwndHost
                 video.StopAsync().GetAwaiter().GetResult();
             }
         }
-        using var stream = new LanStream(
+        using var stream = new MediaSession(
             control,
             ctrl,
             true,
@@ -406,7 +406,7 @@ internal sealed class LiveVideoProbe : HwndHost
         };
         try
         {
-            using var lan = new LocalSession(stream.Invoke, control, true, 0.05);
+            using var lan = new TransportSession(stream.Invoke, control, true, 0.05);
             VerifyOutput(WindowsVideo.Play(window, 1920, 1080, 60, Samples(), lifetime.Token));
             lostFrames = (int)stream.Lost;
             if (recovery)

@@ -4,7 +4,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using Decision = ChikaiSharp.Services.LocalControl.Decision;
+using Decision = ChikaiSharp.Services.ControlChannel.Decision;
 
 namespace ChikaiSharp.Test;
 
@@ -27,7 +27,7 @@ public sealed class SessionChecks
         "abcdef01"u8.CopyTo(registration);
         var key = new byte[16];
         var device = new ConsoleDevice(host, registration, key, _ => { }, () => Assert.Fail("Unexpected wake"));
-        var opening = LocalSessionRequest.OpenAsync(host.Address, true, registration, timeout.Token,
+        var opening = SessionRequest.OpenAsync(host.Address, true, registration, timeout.Token,
             ((IPEndPoint)listener.LocalEndpoint).Port, 3000);
         using var peer = await listener.AcceptTcpClientAsync(timeout.Token);
         await peer.GetStream().WriteAsync(Encoding.ASCII.GetBytes(Success), timeout.Token);
@@ -195,8 +195,8 @@ public sealed class SessionChecks
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         var registration = new byte[16];
         "abcdef01"u8.CopyTo(registration);
-        Task<LocalSessionRequest> Start(bool ps5, CancellationToken cancel, int ms = 3000) =>
-            LocalSessionRequest.OpenAsync("127.0.0.1", ps5, registration, cancel, port, ms);
+        Task<SessionRequest> Start(bool ps5, CancellationToken cancel, int ms = 3000) =>
+            SessionRequest.OpenAsync("127.0.0.1", ps5, registration, cancel, port, ms);
 
         async Task Reply(string response, string path = "/sie/ps5/rp/sess/init", string version = "1.0")
         {
@@ -243,7 +243,7 @@ public sealed class SessionChecks
         await Expect<SessionBusyException>(busy);
         const string occupied = "HTTP/1.1 403 Busy\r\nRP-Application-Reason: 80108b10\r\n\r\n";
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task<LocalSessionRequest> Reconnect(CancellationToken cancellation) => LocalSessionRequest.OpenWhenAvailableAsync("127.0.0.1", true, registration, () => waiting.TrySetResult(), cancellation, port);
+        Task<SessionRequest> Reconnect(CancellationToken cancellation) => SessionRequest.OpenWhenAvailableAsync("127.0.0.1", true, registration, () => waiting.TrySetResult(), cancellation, port);
 
         var reconnect = Reconnect(token);
         await Reply(occupied);
@@ -365,7 +365,7 @@ public sealed class SessionChecks
         socket.Connect(peer.Client.LocalEndPoint!);
         var socketHandle = socket.SafeHandle;
         var local = (IPEndPoint)socket.LocalEndPoint!;
-        using (var udp = new LocalDatagrams("not-a-lan-address"))
+        using (var udp = new DatagramTransport("not-a-lan-address"))
         {
             udp.Attach(socket);
             var probe = udp.Open(9297, true);
@@ -381,7 +381,7 @@ public sealed class SessionChecks
             if (!refused)
                 throw new InvalidDataException("Concurrent PSN readers accepted");
             byte[] buffer = new byte[64];
-            if (probe.Receive(buffer, 10) != LocalDatagrams.Timeout)
+            if (probe.Receive(buffer, 10) != DatagramTransport.Timeout)
                 throw new InvalidDataException("Expected probe timeout");
             udp.Close(probe);
             await peer.SendAsync("media"u8.ToArray(), local, token);
@@ -398,7 +398,7 @@ public sealed class SessionChecks
             var waiting = Task.Run(() => media.Receive(buffer, 5000), token);
             await Task.Delay(40, token);
             media.Cancel();
-            if (await waiting.WaitAsync(TimeSpan.FromSeconds(1), token) != LocalDatagrams.Canceled)
+            if (await waiting.WaitAsync(TimeSpan.FromSeconds(1), token) != DatagramTransport.Canceled)
                 throw new InvalidDataException("PSN media cancel failed");
             udp.Close(media);
         }
@@ -410,7 +410,7 @@ public sealed class SessionChecks
     [TestMethod]
     public void CongestionLimitsOnlyTheReportedLoss()
     {
-        using var udp = new LocalDatagrams("127.0.0.1");
+        using var udp = new DatagramTransport("127.0.0.1");
         var media = udp.Open(9296, false);
         udp.Stats.Video(78, 20);
         udp.Stats.Audio(65535, 2);
@@ -459,7 +459,7 @@ public sealed class SessionChecks
         if (!request.Buffer.SequenceEqual(data))
             throw new InvalidDataException("UDP bytes differ");
         var buffer = new byte[16];
-        if (channel.Receive(buffer, 10) != LocalDatagrams.Timeout)
+        if (channel.Receive(buffer, 10) != DatagramTransport.Timeout)
             throw new InvalidDataException("Missing UDP timeout");
         await peer.SendAsync(data, request.RemoteEndPoint, token);
         await peer.SendAsync(data.AsMemory(1), request.RemoteEndPoint, token);
@@ -479,11 +479,11 @@ public sealed class SessionChecks
             throw new InvalidDataException("Truncated UDP accepted");
         }
         catch (SocketException ex) when (ex.SocketErrorCode == SocketError.MessageSize) { }
-        if (channel.Receive(buffer, 0) != LocalDatagrams.Timeout)
+        if (channel.Receive(buffer, 0) != DatagramTransport.Timeout)
             throw new InvalidDataException("Unexpected UDP packet after truncation");
         var waiting = Task.Run(() => channel.Receive(buffer, Timeout.Infinite));
         channel.Cancel();
-        if (await waiting.WaitAsync(token) != LocalDatagrams.Canceled)
+        if (await waiting.WaitAsync(token) != DatagramTransport.Canceled)
             throw new InvalidDataException("UDP cancel failed");
         Console.WriteLine("PASS UDP send, timeout, pending read, datagram boundaries, truncation and cancel");
     }
@@ -551,15 +551,15 @@ public sealed class SessionChecks
 
     private static async Task CheckStartup(CancellationToken token)
     {
-        static Task<bool> Wait(LocalControl control) => Task.Run(control.AwaitReady);
-        static void Prompt(LocalControl control)
+        static Task<bool> Wait(ControlChannel control) => Task.Run(control.AwaitReady);
+        static void Prompt(ControlChannel control)
         {
             if (control.Message(4, []) != Decision.Prompt)
                 throw new InvalidDataException("Missing PIN prompt");
             control.RequestPin(static (_, _) => { });
         }
         List<bool> prompts = [];
-        using var login = new LocalControl("127.0.0.1") { PromptPin = prompts.Add };
+        using var login = new ControlChannel("127.0.0.1") { PromptPin = prompts.Add };
         var pending = Wait(login);
         Prompt(login);
         Prompt(login);
@@ -580,10 +580,10 @@ public sealed class SessionChecks
             || !await pending.WaitAsync(token)
         )
             throw new InvalidDataException("Retry or ready transition failed");
-        using var early = new LocalControl("127.0.0.1");
+        using var early = new ControlChannel("127.0.0.1");
         if (!early.MarkReady() || !await Wait(early).WaitAsync(token))
             throw new InvalidDataException("Lost ready notification");
-        using var aborted = new LocalControl("127.0.0.1");
+        using var aborted = new ControlChannel("127.0.0.1");
         Prompt(aborted);
         var blocked = Wait(aborted);
         aborted.AbortWorker();
@@ -667,7 +667,7 @@ public sealed class SessionChecks
     {
         byte[] request = "GET /control HTTP/1.1\r\n\r\n"u8.ToArray();
         byte[] response = new byte[512];
-        using var control = new LocalControl("127.0.0.1", port);
+        using var control = new ControlChannel("127.0.0.1", port);
         using var guard = token.Register(control.Cancel);
         var opening = control.OpenAsync(request, response);
         using var peer = await listener.AcceptTcpClientAsync(token);
@@ -695,7 +695,7 @@ public sealed class SessionChecks
         var pump = Task.Run(() => control.Pump((step, packet) =>
         {
             if (
-                step != LocalSession.Step.ControlReceive
+                step != TransportSession.Step.ControlReceive
                 || !packet.SequenceEqual(new byte[] { 0, 0xfe })
             )
                 throw new InvalidDataException("Bad incoming control message");
@@ -714,7 +714,7 @@ public sealed class SessionChecks
         if (messages != 2)
             throw new InvalidDataException("Control bytes lost");
         CheckMessages(control);
-        using var canceled = new LocalControl("127.0.0.1", port);
+        using var canceled = new ControlChannel("127.0.0.1", port);
         var pending = canceled.OpenAsync(request, response);
         using var silent = await listener.AcceptTcpClientAsync(token);
         await silent.GetStream().ReadExactlyAsync(actual, token);
@@ -725,7 +725,7 @@ public sealed class SessionChecks
         Console.WriteLine("PASS control header, first message, notification, heartbeat, EOF, PIN state and cancellation");
     }
 
-    private static void CheckMessages(LocalControl control)
+    private static void CheckMessages(ControlChannel control)
     {
         void Check(int type, ReadOnlySpan<byte> payload, Decision expected)
         {

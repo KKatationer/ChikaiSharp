@@ -10,38 +10,19 @@ internal sealed class DisplayOptionsViewModel
         "Fullscreen",
     ];
 
-    public IReadOnlyList<string> Modes
-    {
-        get;
-    } =
-    ["窗口", "全屏"];
+    public IReadOnlyList<string> Modes { get; } = ["窗口", "全屏"];
 
-    public int Mode
-    {
-        get;
-        set;
-    }
+    public int Mode { get; set; }
 
-    public bool FullscreenDoubleClick
-    {
-        get; set;
-    }
-    public bool HideCursor
-    {
-        get; set;
-    }
-    public bool Vsync
-    {
-        get; set;
-    }
-    public bool ShowStats
-    {
-        get; set;
-    }
-    public string LossThreshold
-    {
-        get; set;
-    }
+    public bool FullscreenDoubleClick { get; set; }
+
+    public bool HideCursor { get; set; }
+
+    public bool Vsync { get; set; }
+
+    public bool ShowStats { get; set; }
+
+    public string LossThreshold { get; set; }
 
     public DisplayOptionsViewModel(Profile profile)
     {
