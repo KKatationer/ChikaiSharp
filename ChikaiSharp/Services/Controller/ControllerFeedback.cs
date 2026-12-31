@@ -1,6 +1,5 @@
+using ChikaiSharp.Models;
 using System.Buffers.Binary;
-using State = ChikaiSharp.Models.ControllerState;
-using Touch = ChikaiSharp.Models.ControllerTouch;
 
 namespace ChikaiSharp.Services;
 
@@ -29,10 +28,10 @@ internal sealed class ControllerFeedback(bool ps5)
     private static ReadOnlySpan<int> RepeatAt => [20, 50, 100, 200];
 
     private readonly Lock gate = new();
-    private readonly List<byte[]> history = new List<byte[]>(9);
-    private readonly Queue<byte[]> queue = new Queue<byte[]>(64);
+    private readonly List<byte[]> history = new(9);
+    private readonly Queue<byte[]> queue = new(64);
 
-    private State previous = State.Idle;
+    private ControllerState previous = ControllerState.Idle;
     private byte[]? last;
     private ushort stateSequence;
     private ushort historySequence;
@@ -46,7 +45,7 @@ internal sealed class ControllerFeedback(bool ps5)
         get; private set;
     }
 
-    internal bool Update(in State state)
+    internal bool Update(in ControllerState state)
     {
         lock (gate)
         {
@@ -93,7 +92,7 @@ internal sealed class ControllerFeedback(bool ps5)
         }
     }
 
-    private void Contact(Touch old, Touch current)
+    private void Contact(ControllerTouch old, ControllerTouch current)
     {
         if (old.Id >= 0 && current.Id != old.Id)
             TouchEvent(old, false);
@@ -101,7 +100,7 @@ internal sealed class ControllerFeedback(bool ps5)
             TouchEvent(current, true);
     }
 
-    private void TouchEvent(Touch touch, bool down) =>
+    private void TouchEvent(ControllerTouch touch, bool down) =>
         Push([down ? (byte)0xd0 : (byte)0xc0, (byte)touch.Id, (byte)(touch.X >> 4), (byte)((touch.X << 4) | (touch.Y >> 8)), (byte)touch.Y,]);
 
     private void Push(byte[] item)
@@ -163,7 +162,7 @@ internal sealed class ControllerFeedback(bool ps5)
         }
     }
 
-    internal static int FormatState(Span<byte> packet, in State s, bool ps5, ushort sequence)
+    internal static int FormatState(Span<byte> packet, in ControllerState s, bool ps5, ushort sequence)
     {
         int size = ps5 ? 40 : 37;
         packet[..size].Clear();

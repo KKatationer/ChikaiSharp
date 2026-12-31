@@ -10,6 +10,7 @@ internal sealed class ControllerService : IDisposable
     private readonly AudioUnits hapticUnits;
     private readonly Touch[] pointers = [new Touch { Id = -1 }, new Touch { Id = -1 }];
     private readonly XInputDevice xinput;
+
     private IControllerDevice? active;
     private volatile bool stopping;
     private Thread? worker;
@@ -278,7 +279,7 @@ internal sealed class ControllerService : IDisposable
                     xinput.ClearHaptics();
                     Rumble(0, 0);
                 }
-                else if (MotorEnd != 0 || active == xinput)
+                else if (MotorEnd != 0)
                     MotorDirty = true;
             }
 

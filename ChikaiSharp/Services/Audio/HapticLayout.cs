@@ -1,4 +1,3 @@
-
 using System.Runtime.InteropServices;
 
 namespace ChikaiSharp.Services;
@@ -13,6 +12,7 @@ internal sealed class HapticLayout
     private readonly short[] pending = new short[Block];
     private readonly short[] stereo = new short[Block];
     private readonly short[] output = new short[Frame];
+
     private int received;
     private int next = -1;
     private long last;
@@ -23,7 +23,7 @@ internal sealed class HapticLayout
         {
             var run = pending.AsSpan(channel * Side, Side);
             // A missing part of a block must not turn an impulse into a sustained effect.
-            bool hold = received == Block && run[0] != 0 && !run[1..].ContainsAnyExcept((short)0);
+            var hold = received == Block && run[0] != 0 && !run[1..].ContainsAnyExcept((short)0);
             for (int i = 0; i < Side; i++)
                 stereo[2 * i + channel] = hold ? run[0] : run[i];
         }
@@ -45,8 +45,10 @@ internal sealed class HapticLayout
             Reset();
             return data;
         }
+
         if (frame != next || now - last > PauseMs)
             Reset();
+
         next = unchecked((ushort)(frame + 1));
         last = now;
 
@@ -54,6 +56,7 @@ internal sealed class HapticLayout
         int slot = unchecked((ushort)(frame - 1)) * Frame % Block;
         var input = MemoryMarshal.Cast<byte, short>(data);
         int offset = 0;
+
         while (offset < Frame)
         {
             int length = Math.Min(Block - slot, Frame - offset);

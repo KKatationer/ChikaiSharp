@@ -1,6 +1,4 @@
 using System.Runtime.InteropServices;
-using static ChikaiSharp.Services.NativeOpus;
-using static ChikaiSharp.Services.WindowsAudio;
 
 namespace ChikaiSharp.Services;
 
@@ -11,35 +9,37 @@ internal sealed class MicrophoneEncoder
     private const int SetBitrate = 4002;
     private const int SetVbr = 4006;
     private const int SetSignal = 4024;
+
     private readonly byte[] state;
 
-    [DefaultDllImportSearchPaths(Search)]
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(NativeOpus.Search)]
+    [DllImport(NativeOpus.Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern int opus_encoder_get_size(int channels);
 
-    [DefaultDllImportSearchPaths(Search)]
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(NativeOpus.Search)]
+    [DllImport(NativeOpus.Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern unsafe int opus_encoder_init(byte* state, int rate, int channels, int application);
 
-    // Only the integer setter form of this variadic API is used on Windows x64.
-    [DefaultDllImportSearchPaths(Search)]
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(NativeOpus.Search)]
+    [DllImport(NativeOpus.Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern unsafe int opus_encoder_ctl(byte* state, int request, int value);
 
-    [DefaultDllImportSearchPaths(Search)]
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(NativeOpus.Search)]
+    [DllImport(NativeOpus.Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern unsafe int opus_encode(byte* state, short* pcm, int frames, byte* data, int capacity);
 
     internal unsafe MicrophoneEncoder()
     {
         int size = opus_encoder_get_size(2);
-        CheckExport(nameof(opus_encode));
+        NativeOpus.CheckExport(nameof(opus_encode));
+
         if (size <= 0)
             throw new InvalidOperationException("无法获取 Opus 编码器大小。");
+
         state = GC.AllocateArray<byte>(size, pinned: true);
         fixed (byte* ptr = state)
         {
-            Check(opus_encoder_init(ptr, Rate, 2, ApplicationRestrictedLowDelay));
+            Check(opus_encoder_init(ptr, WindowsAudio.Rate, 2, ApplicationRestrictedLowDelay));
             Check(opus_encoder_ctl(ptr, SetBitrate, 32000));
             Check(opus_encoder_ctl(ptr, SetVbr, 0));
             Check(opus_encoder_ctl(ptr, SetSignal, SignalMusic));
@@ -54,14 +54,17 @@ internal sealed class MicrophoneEncoder
 
     internal unsafe int Encode(ReadOnlySpan<short> pcm, Span<byte> packet)
     {
-        if (pcm.Length != Frame * 2)
+        if (pcm.Length != WindowsAudio.Frame * 2)
             throw new ArgumentException("麦克风采样帧长度无效。", nameof(pcm));
-        if (packet.Length < PacketSize)
+
+        if (packet.Length < WindowsAudio.PacketSize)
             throw new ArgumentException("麦克风输出缓冲区不足。", nameof(packet));
+
         fixed (byte* encoder = state)
         fixed (short* input = pcm)
         fixed (byte* output = packet)
-            return opus_encode(encoder, input, Frame, output, PacketSize);
+        {
+            return opus_encode(encoder, input, WindowsAudio.Frame, output, WindowsAudio.PacketSize);
+        }
     }
-
 }

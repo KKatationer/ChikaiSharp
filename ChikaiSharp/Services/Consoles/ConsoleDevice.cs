@@ -53,8 +53,7 @@ internal sealed class ConsoleDevice(ConsoleEntry host, byte[] regKey, byte[] key
 
     private bool ShouldRetry(SessionEvent kind)
     {
-        return kind == SessionEvent.StartFailed
-            || (waiting && kind is SessionEvent.Ended or SessionEvent.Busy);
+        return kind == SessionEvent.StartFailed || (waiting && kind is SessionEvent.Ended or SessionEvent.Busy);
     }
 
     private async Task RequestSessionAsync(HostPower initial, StreamingSession current, Action<SessionRequest, byte[], byte[]> start, Func<Task> release, CancellationToken cancel)

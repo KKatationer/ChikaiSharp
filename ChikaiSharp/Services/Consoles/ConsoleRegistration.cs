@@ -1,4 +1,5 @@
 using ChikaiSharp.Models;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.IO;
@@ -44,20 +45,10 @@ internal static class ConsoleRegistration
 
     internal static async Task<PairedHost> RegisterAsync(string address, int target, byte[] account, string? online, uint pin, CancellationToken cancel)
     {
-        if (
-            target is not (Ps5 or Ps4 or Ps4Account or Ps4Online)
-            || account.Length != 8
-            || pin > 99999999
-        )
+        if (target is not (Ps5 or Ps4 or Ps4Account or Ps4Online) || account.Length != 8 || pin > 99999999)
             throw new ArgumentException("不支持的配对参数。");
-        if (
-            target == Ps4Online
-            && (
-                string.IsNullOrWhiteSpace(online)
-                || online.Length > 16
-                || online.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_'))
-            )
-        )
+
+        if (target == Ps4Online && (string.IsNullOrWhiteSpace(online) || online.Length > 16 || online.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_'))))
             throw new ArgumentException("请输入有效的 PSN Online ID。");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
@@ -72,9 +63,8 @@ internal static class ConsoleRegistration
                 ?? addresses.FirstOrDefault()
                 ?? throw new IOException("找不到主机地址。");
         }
-        var endpoint = await DiscoverAsync(new IPEndPoint(ip, Port), broadcast, target == Ps5, token)
-            .ConfigureAwait(false);
 
+        var endpoint = await DiscoverAsync(new IPEndPoint(ip, Port), broadcast, target == Ps5, token).ConfigureAwait(false);
         timeout.CancelAfter(3000);
         await Task.Delay(100, token).ConfigureAwait(false);
         using var client = new TcpClient(ip.AddressFamily);
@@ -129,15 +119,14 @@ internal static class ConsoleRegistration
         byte[] ivSeed = Convert.FromHexString(seed);
         if (psn != null)
         {
-            if (
-                legacy
+            if (legacy
                 || account.Length != 8
                 || psn.Data1.Length != 16
                 || psn.Data2.Length != 16
                 || psn.Custom.Length != 16
-                || nonce.Length != 16
-            )
+                || nonce.Length != 16)
                 throw new ArgumentException("PSN 注册参数无效。");
+
             aes.Key = psn.Data1;
             byte[] customIvInput = [.. psn.Data2, .. new byte[8]];
             aes.IV = HMACSHA256.HashData(ivSeed, customIvInput)[..16];
@@ -151,6 +140,7 @@ internal static class ConsoleRegistration
             var pinBlock = key.AsSpan(legacy ? 0 : 12, 4);
             BinaryPrimitives.WriteUInt32BigEndian(pinBlock, BinaryPrimitives.ReadUInt32BigEndian(pinBlock) ^ pin);
         }
+
         aes.Key = key;
         CryptographicOperations.ZeroMemory(key);
         // Both directions start with counter 0.
@@ -166,23 +156,21 @@ internal static class ConsoleRegistration
                 prefix[0x11c + i] = unchecked((byte)((nonce[i] - i - 0x29) ^ mask[i]));
                 continue;
             }
+
             int offset = i < 8 ? 0x191 + i : 0xc7 + i - 8;
-            prefix[offset] =
-                psn != null
-                    ? unchecked((byte)((nonce[i] - i + (target == Ps5 ? 0x2b : -0x29)) ^ mask[i]))
-                    : unchecked((byte)((nonce[i] ^ mask[i]) + (target == Ps5 ? -0x2d : 0x29) + i));
+            prefix[offset] = psn != null
+                ? unchecked((byte)((nonce[i] - i + (target == Ps5 ? 0x2b : -0x29)) ^ mask[i]))
+                : unchecked((byte)((nonce[i] ^ mask[i]) + (target == Ps5 ? -0x2d : 0x29) + i));
         }
 
         string client = legacy
             ? "Windows"
             : "dabfa2ec873de5839bee8d3f4c0239c4282c07c25c6077a2931afcf0adc0d34f";
-        string identity =
-            target == Ps4Online
-                ? $"Np-Online-Id: {online}"
-                : $"Np-AccountId: {Convert.ToBase64String(account)}";
+        string identity = target == Ps4Online
+            ? $"Np-Online-Id: {online}"
+            : $"Np-AccountId: {Convert.ToBase64String(account)}";
         byte[] inner = Encoding.ASCII.GetBytes($"Client-Type: {client}\r\n{identity}\r\n");
-        string path =
-            legacy ? "/sce/rp/regist"
+        string path = legacy ? "/sce/rp/regist"
             : target == Ps5 ? "/sie/ps5/rp/sess/rgst"
             : "/sie/ps4/rp/sess/rgst";
         string version = target switch
@@ -215,15 +203,17 @@ internal static class ConsoleRegistration
     private static async Task<byte[]> ReadResponse(Stream stream, CancellationToken token)
     {
         byte[] buffer = new byte[Limit];
-        int used = 0,
-            end;
+        var used = 0;
+        int end;
         do
         {
             if (used == Limit)
                 throw new InvalidDataException("配对应答头过长。");
+
             int count = await stream.ReadAsync(buffer.AsMemory(used), token).ConfigureAwait(false);
             if (count == 0)
                 throw new EndOfStreamException();
+
             used += count;
             end = buffer.AsSpan(0, used).IndexOf("\r\n\r\n"u8);
         } while (end < 0);
@@ -231,14 +221,15 @@ internal static class ConsoleRegistration
         string[] lines = Encoding.ASCII.GetString(buffer, 0, end).Split("\r\n");
         if (lines[0].Split(' ') is not ["HTTP/1.1" or "HTTP/1.0", "200", ..])
             throw new InvalidDataException("主机拒绝配对，请检查配对码。");
+
         var headers = Fields(lines.Skip(1));
-        if (
-            !int.TryParse(headers.GetValueOrDefault("Content-Length"), NumberStyles.None, CultureInfo.InvariantCulture, out int size) || size is <= 0 or > Limit
-        )
+        if (!int.TryParse(headers.GetValueOrDefault("Content-Length"), NumberStyles.None, CultureInfo.InvariantCulture, out int size) || size is <= 0 or > Limit)
             throw new InvalidDataException("配对应答长度无效。");
+
         int received = used - end - 4;
         if (received > size)
             throw new InvalidDataException("配对应答超出声明长度。");
+
         byte[] body = new byte[size];
         buffer.AsSpan(end + 4, received).CopyTo(body);
         await stream.ReadExactlyAsync(body.AsMemory(received), token).ConfigureAwait(false);
@@ -252,6 +243,7 @@ internal static class ConsoleRegistration
         {
             if (line.Length == 0)
                 continue;
+
             int colon = line.IndexOf(':');
             if (colon <= 0 || !fields.TryAdd(line[..colon], line[(colon + 1)..].TrimStart()))
                 throw new InvalidDataException("配对应答字段无效。");
@@ -262,20 +254,17 @@ internal static class ConsoleRegistration
     private static PairedHost Parse(byte[] clear, int target)
     {
         var fields = Fields(Encoding.UTF8.GetString(clear).TrimEnd('\0').Split("\r\n"));
-        string model = target == Ps5 ? "PS5" : "PS4";
+        var model = target == Ps5 ? "PS5" : "PS4";
+
         byte[] Hex(string name, int size, bool pad = false)
         {
             string value = fields.GetValueOrDefault(name, "");
             byte[] bytes = new byte[size];
-            if (
-                value.Length == 0
-                || Convert.FromHexString(value, bytes, out _, out int written)
-                    != System.Buffers.OperationStatus.Done
-                || (!pad && written != size)
-            )
+            if (value.Length == 0 || Convert.FromHexString(value, bytes, out _, out int written) != OperationStatus.Done || (!pad && written != size))
                 throw new InvalidDataException($"配对应答中的 {name} 无效。");
             return bytes;
         }
+
         string Text(string name, int size)
         {
             string value = fields.GetValueOrDefault(name, "");
@@ -283,12 +272,12 @@ internal static class ConsoleRegistration
                 throw new InvalidDataException($"配对应答中的 {name} 无效。");
             return value;
         }
-        string type = fields.GetValueOrDefault("RP-KeyType", "0");
-        bool hex = type.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
-        if (
-            !uint.TryParse(hex ? type[2..] : type, hex ? NumberStyles.HexNumber : NumberStyles.None, CultureInfo.InvariantCulture, out uint keyType)
-        )
+
+        var type = fields.GetValueOrDefault("RP-KeyType", "0");
+        var hex = type.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+        if (!uint.TryParse(hex ? type[2..] : type, hex ? NumberStyles.HexNumber : NumberStyles.None, CultureInfo.InvariantCulture, out uint keyType))
             throw new InvalidDataException("配对应答中的 RP-KeyType 无效。");
+
         return new PairedHost(
             Target: target,
             Name: Text(model + "-Nickname", 32),

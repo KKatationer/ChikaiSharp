@@ -201,14 +201,7 @@ internal sealed class WindowsAudio : IDisposable
         }
     }
 
-    internal WindowsAudio(
-        string outputDevice,
-        int bufferBytes,
-        bool speech,
-        int noiseDb,
-        int echoDb,
-        Func<byte[], int, int> send,
-        Action<string> error)
+    internal WindowsAudio(string outputDevice, int bufferBytes, bool speech, int noiseDb, int echoDb, Func<byte[], int, int> send, Action<string> error)
     {
         output = outputDevice;
         this.bufferBytes = bufferBytes is >= 1920 and <= 19200 ? bufferBytes : 9600;
@@ -220,15 +213,7 @@ internal sealed class WindowsAudio : IDisposable
         soundUnits = new AudioUnits(false, Packet);
     }
 
-    internal WindowsAudio(
-        string outputDevice,
-        int bufferBytes,
-        bool speech,
-        int noiseDb,
-        int echoDb,
-        bool ps5,
-        Func<byte[], int, int> transmit,
-        Action<string> error)
+    internal WindowsAudio(string outputDevice, int bufferBytes, bool speech, int noiseDb, int echoDb, bool ps5, Func<byte[], int, int> transmit, Action<string> error)
         : this(outputDevice, bufferBytes, speech, noiseDb, echoDb, transmit, error)
     {
         microphonePackets = new MicrophonePackets(ps5, transmit);

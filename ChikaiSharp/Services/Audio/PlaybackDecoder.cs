@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using static ChikaiSharp.Services.NativeOpus;
 
 namespace ChikaiSharp.Services;
 
@@ -8,27 +7,29 @@ internal sealed class PlaybackDecoder
     private readonly int channels;
     private readonly byte[] state;
 
-    [DefaultDllImportSearchPaths(Search)]
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(NativeOpus.Search)]
+    [DllImport(NativeOpus.Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern int opus_decoder_get_size(int channels);
 
-    [DefaultDllImportSearchPaths(Search)]
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(NativeOpus.Search)]
+    [DllImport(NativeOpus.Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern unsafe int opus_decoder_init(byte* state, int rate, int channels);
 
-    [DefaultDllImportSearchPaths(Search)]
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(NativeOpus.Search)]
+    [DllImport(NativeOpus.Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern unsafe int opus_decode(byte* state, byte* data, int length, short* pcm, int frames, int fec);
 
     internal unsafe PlaybackDecoder(int rate, int channels)
     {
         if (channels is not (1 or 2))
             throw new ArgumentOutOfRangeException(nameof(channels));
+
         this.channels = channels;
         int size = opus_decoder_get_size(channels);
-        CheckExport(nameof(opus_decode));
+        NativeOpus.CheckExport(nameof(opus_decode));
         if (size <= 0)
             throw new InvalidOperationException("无法获取 Opus 解码器大小。");
+
         state = GC.AllocateArray<byte>(size, pinned: true);
         fixed (byte* ptr = state)
         {
@@ -42,6 +43,7 @@ internal sealed class PlaybackDecoder
     {
         if (frames <= 0 || frames > pcm.Length / channels)
             throw new ArgumentOutOfRangeException(nameof(frames));
+
         fixed (byte* decoder = state)
         fixed (byte* input = packet)
         fixed (short* output = pcm)
@@ -52,5 +54,4 @@ internal sealed class PlaybackDecoder
             return result;
         }
     }
-
 }

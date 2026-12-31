@@ -36,13 +36,13 @@ internal sealed class ConsoleDiscovery : IDisposable
     {
         try
         {
-            return IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners()
+            return [.. IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners()
                 .Where(ep => ep.AddressFamily == family && ep.Port is >= 9303 and <= 9319)
-                .Select(ep => ep.Port).ToHashSet();
+                .Select(ep => ep.Port)];
         }
         catch (NetworkInformationException ex)
         {
-            System.Diagnostics.Debug.WriteLine($"无法查询 UDP 端口，改为直接绑定：{ex.Message}");
+            Trace.WriteLine($"无法查询 UDP 端口，改为直接绑定：{ex.Message}");
             return [];
         }
     }
@@ -121,7 +121,7 @@ internal sealed class ConsoleDiscovery : IDisposable
             }
             catch (SocketException ex)
             {
-                Debug.WriteLine($"局域网发现失败，下轮重试：{ex.SocketErrorCode}");
+                Trace.WriteLine($"局域网发现失败，下轮重试：{ex.SocketErrorCode}");
                 await nextRound;
             }
         }

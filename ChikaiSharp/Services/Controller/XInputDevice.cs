@@ -1,16 +1,20 @@
+using ChikaiSharp.Models;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using State = ChikaiSharp.Models.ControllerState;
 
 namespace ChikaiSharp.Services;
 
 internal sealed class XInputDevice(ControllerService controller) : IControllerDevice
 {
+    private const int WindowMs = 30;
+    private const int PacketsPerWindow = 3;
+
+    private readonly Queue<int> pendingStrengths = new(PacketsPerWindow);
+
     private int slot = -1;
     private bool extended = true;
-    private const int WindowMs = 30;
-    private byte pendingPeak;
-    private byte hapticMotor;
+    private bool hapticsActive;
+
     internal long NextHapticTick { get; private set; }
 
     [DllImport("xinput1_4.dll", EntryPoint = "#100")]
@@ -22,17 +26,22 @@ internal sealed class XInputDevice(ControllerService controller) : IControllerDe
     [DllImport("xinput1_4.dll")]
     private static extern uint XInputSetState(int slot, ref uint motors);
 
-    public bool TryOpen()
+    internal static ControllerState MapXbox(Xbox value)
     {
-        for (int i = 0; i < 4; i++)
+        var s = ControllerState.Idle;
+        ReadOnlySpan<int> bits = [12, 13, 14, 15, 2, 3, 0, 1, 8, 9, 6, 7, 4, 5, -1, 10];
+        for (int i = 0; i < bits.Length; i++)
         {
-            if (ReadXbox(i, out _))
-            {
-                slot = i;
-                return true;
-            }
+            if (bits[i] >= 0 && (value.Buttons & (1 << bits[i])) != 0)
+                s.Buttons |= 1u << i;
         }
-        return false;
+        s.L2 = value.Left;
+        s.R2 = value.Right;
+        s.LeftX = value.LX;
+        s.LeftY = (short)~value.LY;
+        s.RightX = value.RX;
+        s.RightY = (short)~value.RY;
+        return s;
     }
 
     private bool ReadXbox(int index, out Xbox value)
@@ -52,24 +61,6 @@ internal sealed class XInputDevice(ControllerService controller) : IControllerDe
         return XInputGetState(index, out value) == 0;
     }
 
-    public bool Update(long now)
-    {
-        if (!ReadXbox(slot, out Xbox value))
-            return false;
-
-        uint motors;
-        lock (controller.Gate)
-        {
-            controller.Input = MapXbox(value);
-            motors = TakeMotors(now);
-        }
-        if (motors != uint.MaxValue)
-            WriteMotors(motors);
-
-        Thread.Sleep(4);
-        return true;
-    }
-
     private void WriteMotors(uint motors)
     {
         uint result = XInputSetState(slot, ref motors);
@@ -79,10 +70,11 @@ internal sealed class XInputDevice(ControllerService controller) : IControllerDe
 
     internal void ClearHaptics()
     {
-        if (hapticMotor != 0 && controller.MotorEnd == 0)
+        if (hapticsActive && controller.MotorEnd == 0)
             controller.MotorDirty = true;
-        pendingPeak = 0;
-        hapticMotor = 0;
+
+        pendingStrengths.Clear();
+        hapticsActive = false;
         NextHapticTick = 0;
     }
 
@@ -93,31 +85,43 @@ internal sealed class XInputDevice(ControllerService controller) : IControllerDe
         if (strength == 0)
             return;
 
-        // Keep short impulses without building a playback backlog.
         if (NextHapticTick == 0 || now >= NextHapticTick + WindowMs)
         {
             ClearHaptics();
             NextHapticTick = now + WindowMs;
         }
-        pendingPeak = Math.Max(pendingPeak, (byte)(strength >> 8));
+        pendingStrengths.Enqueue(strength);
     }
 
-    internal uint TakeMotors(long now)
+    internal uint? TakeMotors(long now)
     {
         if (controller.MotorEnd != 0 && now >= controller.MotorEnd)
             controller.Rumble(0, 0);
 
         if (NextHapticTick != 0 && now >= NextHapticTick)
         {
-            byte next = now < NextHapticTick + WindowMs ? pendingPeak : (byte)0;
-            if (controller.MotorEnd == 0 && next != hapticMotor)
-                controller.MotorDirty = true;
-            hapticMotor = next;
-            pendingPeak = 0;
-            NextHapticTick = next == 0 ? 0 : NextHapticTick + WindowMs;
+            if (now >= NextHapticTick + WindowMs)
+                pendingStrengths.Clear();
+
+            int sum = 0;
+            for (int i = 0; i < PacketsPerWindow && pendingStrengths.TryDequeue(out int strength); i++)
+                sum += strength;
+
+            uint speed = (uint)(sum / PacketsPerWindow);
+            bool write = speed != 0 || hapticsActive;
+            hapticsActive = speed != 0;
+            NextHapticTick = hapticsActive ? NextHapticTick + WindowMs : 0;
+            if (write)
+            {
+                // A haptic write replaces the previous rumble, including its timeout.
+                controller.Rumble(0, 0);
+                controller.MotorDirty = false;
+                return speed | (speed << 16);
+            }
         }
+
         if (!controller.MotorDirty)
-            return uint.MaxValue;
+            return null;
 
         uint scale = controller.RumbleLevel switch
         {
@@ -127,18 +131,27 @@ internal sealed class XInputDevice(ControllerService controller) : IControllerDe
             _ => 256,
         };
         controller.MotorDirty = false;
-        if (controller.MotorEnd == 0)
-        {
-            uint speed = hapticMotor * scale;
-            return speed | (speed << 16);
-        }
         return (controller.Left * scale) | (controller.Right * scale << 16);
+    }
+
+    public bool TryOpen()
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            if (ReadXbox(i, out _))
+            {
+                slot = i;
+                return true;
+            }
+        }
+        return false;
     }
 
     public void Disconnect()
     {
         lock (controller.Gate)
             ClearHaptics();
+
         if (slot < 0)
             return;
 
@@ -146,22 +159,23 @@ internal sealed class XInputDevice(ControllerService controller) : IControllerDe
         slot = -1;
     }
 
-    internal static State MapXbox(Xbox value)
+    public bool Update(long now)
     {
-        State s = State.Idle;
-        ReadOnlySpan<int> bits = [12, 13, 14, 15, 2, 3, 0, 1, 8, 9, 6, 7, 4, 5, -1, 10];
-        for (int i = 0; i < bits.Length; i++)
+        if (!ReadXbox(slot, out Xbox value))
+            return false;
+
+        uint? motors;
+        lock (controller.Gate)
         {
-            if (bits[i] >= 0 && (value.Buttons & (1 << bits[i])) != 0)
-                s.Buttons |= 1u << i;
+            controller.Input = MapXbox(value);
+            motors = TakeMotors(now);
         }
-        s.L2 = value.Left;
-        s.R2 = value.Right;
-        s.LeftX = value.LX;
-        s.LeftY = (short)~value.LY;
-        s.RightX = value.RX;
-        s.RightY = (short)~value.RY;
-        return s;
+
+        if (motors.HasValue)
+            WriteMotors(motors.Value);
+
+        Thread.Sleep(4);
+        return true;
     }
 
     internal struct Xbox

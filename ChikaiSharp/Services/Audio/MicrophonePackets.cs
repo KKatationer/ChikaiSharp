@@ -1,4 +1,3 @@
-
 using System.Buffers.Binary;
 
 namespace ChikaiSharp.Services;
@@ -7,6 +6,7 @@ internal sealed class MicrophonePackets(bool ps5, Func<byte[], int, int> send)
 {
     private readonly byte[] packet = new byte[ps5 ? 140 : 139];
     private readonly byte[] history = new byte[80];
+
     private ushort index;
     private bool primed;
 
@@ -21,6 +21,7 @@ internal sealed class MicrophonePackets(bool ps5, Func<byte[], int, int> send)
     {
         if (length != 40 || opus.Length < length)
             throw new ArgumentException("麦克风帧必须为 40 字节。");
+
         var current = opus.AsSpan(0, length);
         if (!primed)
         {
@@ -28,6 +29,7 @@ internal sealed class MicrophonePackets(bool ps5, Func<byte[], int, int> send)
             current.CopyTo(history.AsSpan(40));
             primed = true;
         }
+
         // The transport protects the whole packet in place. Never reuse its payload as history.
         var header = packet.AsSpan(0, packet.Length - 120);
         header.Clear();

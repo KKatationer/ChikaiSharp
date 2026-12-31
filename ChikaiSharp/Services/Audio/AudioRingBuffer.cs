@@ -1,15 +1,11 @@
 namespace ChikaiSharp.Services;
 
-// Counts are interleaved S16 samples. Both producers retain the newest audio on overflow.
 internal sealed class AudioRingBuffer(int capacity)
 {
     private readonly short[] data = new short[capacity];
     private int head;
 
-    internal int Count
-    {
-        get; private set;
-    }
+    internal int Count { get; private set; }
 
     internal int Capacity => data.Length;
 

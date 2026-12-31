@@ -5,6 +5,7 @@ namespace ChikaiSharp.Services;
 internal static class NativeOpus
 {
     internal const string Library = "libopus.dll";
+
     internal const DllImportSearchPath Search = DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.ApplicationDirectory;
 
     internal static void CheckExport(string name)

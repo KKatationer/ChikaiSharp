@@ -229,7 +229,7 @@ public sealed class DeviceTests
         Assert.AreEqual(0x09000700u, device.TakeMotors(0));
         controller.Event(8, [2]);
         Assert.AreEqual(0x04800380u, device.TakeMotors(0));
-        Assert.AreEqual(uint.MaxValue, device.TakeMotors(controller.MotorEnd - 1));
+        Assert.IsNull(device.TakeMotors(controller.MotorEnd - 1));
         Assert.AreEqual(0u, device.TakeMotors(controller.MotorEnd));
     }
 
@@ -245,15 +245,49 @@ public sealed class DeviceTests
 
         long tick = device.NextHapticTick;
         Assert.IsTrue(tick > 0);
-        Assert.AreEqual(uint.MaxValue, device.TakeMotors(tick - 1));
-        Assert.AreEqual(0xff00ff00u, device.TakeMotors(tick));
-        Assert.AreEqual(uint.MaxValue, device.TakeMotors(tick + 29));
+        Assert.IsNull(device.TakeMotors(tick - 1));
+        // Layout decoding starts with 16 silent stereo samples: (30583 + 65535 + 0) / 3.
+        Assert.AreEqual(0x7d277d27u, device.TakeMotors(tick));
+        Assert.IsNull(device.TakeMotors(tick + 29));
         Assert.AreEqual(0u, device.TakeMotors(tick + 30));
-        Assert.AreEqual(uint.MaxValue, device.TakeMotors(tick + 60));
+        Assert.IsNull(device.TakeMotors(tick + 60));
     }
 
     [TestMethod]
-    public void XInputTraditionalRumbleOverridesOnlyWhileActive()
+    public void XInputAveragesThreeHapticPacketsAndQueuesTheFourth()
+    {
+        using var controller = new ControllerService(true, message => Assert.Fail(message));
+        var device = controller.ActivateXInput();
+        var pcm = new byte[120];
+        foreach (short sample in new short[] { 1024, 2048, 3072, 12288 })
+        {
+            MemoryMarshal.Cast<byte, short>(pcm.AsSpan()).Fill(sample);
+            device.Haptics(pcm, 100);
+        }
+
+        Assert.IsNull(device.TakeMotors(129));
+        Assert.AreEqual(0x10001000u, device.TakeMotors(130));
+        Assert.AreEqual(0x20002000u, device.TakeMotors(160));
+        Assert.AreEqual(0u, device.TakeMotors(190));
+    }
+
+    [TestMethod]
+    public void XInputDistinguishesFullStrengthFromNoMotorUpdate()
+    {
+        using var controller = new ControllerService(true, message => Assert.Fail(message));
+        var device = controller.ActivateXInput();
+        var pcm = new byte[120];
+        MemoryMarshal.Cast<byte, short>(pcm.AsSpan()).Fill(short.MinValue);
+        for (int i = 0; i < 3; i++)
+            device.Haptics(pcm, 100 + i * 10);
+
+        Assert.AreEqual(uint.MaxValue, device.TakeMotors(130));
+        Assert.IsNull(device.TakeMotors(131));
+        Assert.AreEqual(0u, device.TakeMotors(160));
+    }
+
+    [TestMethod]
+    public void XInputLatestMotorWriteWinsAcrossRumbleAndHaptics()
     {
         using var controller = new ControllerService(true, message => Assert.Fail(message));
         var device = controller.ActivateXInput();
@@ -262,14 +296,14 @@ public sealed class DeviceTests
         device.Haptics(pcm, 100);
         controller.Event(4, [7, 9]);
         Assert.AreEqual(0x09000700u, device.TakeMotors(110));
-        Assert.AreEqual(uint.MaxValue, device.TakeMotors(130));
+        Assert.AreEqual(0x15551555u, device.TakeMotors(130));
+        Assert.AreEqual(0L, controller.MotorEnd);
         controller.Event(4, [0, 0]);
-        Assert.AreEqual(0x40004000u, device.TakeMotors(140));
+        Assert.AreEqual(0u, device.TakeMotors(140));
         controller.Event(4, [1, 2]);
         Assert.AreEqual(0x02000100u, device.TakeMotors(150));
-        Assert.AreEqual(uint.MaxValue, device.TakeMotors(160));
-        controller.Event(4, [0, 0]);
-        Assert.AreEqual(0u, device.TakeMotors(170));
+        Assert.AreEqual(0u, device.TakeMotors(160));
+        Assert.IsNull(device.TakeMotors(170));
     }
 
     [TestMethod]
@@ -281,7 +315,7 @@ public sealed class DeviceTests
         MemoryMarshal.Cast<byte, short>(pcm.AsSpan()).Fill(8192);
         controller.Gains(0, 0.5f);
         controller.Event(3, pcm);
-        Assert.AreEqual(0x20002000u, device.TakeMotors(device.NextHapticTick));
+        Assert.AreEqual(0x0aaa0aaau, device.TakeMotors(device.NextHapticTick));
         controller.Event(8, [0]);
         controller.Event(3, pcm);
         Assert.AreEqual(0u, device.TakeMotors(0));
@@ -293,7 +327,7 @@ public sealed class DeviceTests
         controller.Disconnect();
         controller.Event(3, pcm);
         Assert.AreEqual(0L, controller.ActivateXInput().NextHapticTick);
-        Assert.AreEqual(uint.MaxValue, device.TakeMotors(long.MaxValue));
+        Assert.IsNull(device.TakeMotors(long.MaxValue));
     }
 
     [TestMethod]

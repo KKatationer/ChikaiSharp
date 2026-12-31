@@ -88,6 +88,7 @@ internal sealed class DiscoverySession(Action<Action> post, Action<List<FoundHos
 
             if (scanLan)
                 ListenOnAdapters();
+
             if (listeners.Count == 0 && error != null)
                 throw error;
 

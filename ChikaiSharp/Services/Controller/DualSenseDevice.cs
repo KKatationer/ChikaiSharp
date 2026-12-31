@@ -1,3 +1,4 @@
+using ChikaiSharp.Models;
 using HidSharp;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
@@ -6,21 +7,19 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using State = ChikaiSharp.Models.ControllerState;
-using Touch = ChikaiSharp.Models.ControllerTouch;
 
 namespace ChikaiSharp.Services;
 
 internal sealed class DualSenseDevice(ControllerService controller) : IControllerDevice
 {
-    private const Speakers HapticSpeakers =
-        Speakers.FrontLeft | Speakers.FrontRight | Speakers.BackLeft | Speakers.BackRight;
+    private const Speakers HapticSpeakers = Speakers.FrontLeft | Speakers.FrontRight | Speakers.BackLeft | Speakers.BackRight;
 
     internal static readonly WaveFormatExtensible HapticFormat = new(48000, 16, 4, (int)HapticSpeakers);
 
     private readonly Queue<int> packets = new(6);
     private readonly int[] contacts = [-1, -1];
     private readonly byte[] quad = new byte[HapticFormat.AverageBytesPerSecond / 100];
+
     private HidStream? stream;
     private byte[] read = [];
     private byte[] write = [];
@@ -52,8 +51,7 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
 
     private static IEnumerable<HidDevice> SonyPads()
     {
-        return DeviceList.Local.GetHidDevices(0x054c)
-            .Where(device => device.ProductID is 0x0ce6 or 0x0df2);
+        return DeviceList.Local.GetHidDevices(0x054c).Where(device => device.ProductID is 0x0ce6 or 0x0df2);
     }
 
     internal static bool DeviceError(Exception ex) => ex is IOException
@@ -74,11 +72,7 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
             {
                 try
                 {
-                    if (
-                        device.GetMaxInputReportLength() >= 64
-                        && device.GetMaxOutputReportLength() >= 48
-                        && device.TryOpen(out HidStream stream)
-                    )
+                    if (device.GetMaxInputReportLength() >= 64 && device.GetMaxOutputReportLength() >= 48 && device.TryOpen(out HidStream stream))
                         return stream;
                 }
                 catch (Exception e) when (DeviceError(e))
@@ -169,6 +163,7 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
             };
             player.Init(queue);
             player.Play();
+
             lock (controller.Gate)
             {
                 ClearFallback();
@@ -199,6 +194,7 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
     {
         const int healthCheckMs = 500;
         const int retryMs = 3000;
+
         try
         {
             if (audio?.PlaybackState == PlaybackState.Playing && endpoint?.State == DeviceState.Active)
@@ -255,6 +251,7 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
     {
         if (stream == null)
             return false;
+
         if (!initialized)
         {
             Initialize(stream);
@@ -278,6 +275,7 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
                 controller.MotorDirty = false;
             }
         }
+
         if (send)
             stream.Write(write);
 
@@ -290,12 +288,16 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
         {
             return true;
         }
+
         if (n == 0)
             return false;
 
         last = Environment.TickCount64;
         lock (controller.Gate)
+        {
             Decode(read.AsSpan(0, n));
+        }
+
         return true;
     }
 
@@ -334,7 +336,7 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
         contacts[1] = -1;
     }
 
-    private void Finger(int slot, ReadOnlySpan<byte> data, ref Touch touch)
+    private void Finger(int slot, ReadOnlySpan<byte> data, ref ControllerTouch touch)
     {
         int contact = data[0];
         if (contact >= 128)
@@ -342,8 +344,10 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
             contacts[slot] = touch.Id = -1;
             return;
         }
+
         if (contact != contacts[slot])
             touch.Id = controller.AllocateId();
+
         contacts[slot] = contact;
         int x = data[1] | ((data[2] & 15) << 8);
         int y = (data[2] >> 4) | (data[3] << 4);
@@ -369,13 +373,16 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
     {
         if (tick == 0 || now < tick)
             return;
+
         int sum = 0;
         for (int i = 0; i < 3 && packets.TryDequeue(out int value); i++)
             sum += value;
+
         int strength = sum / 3;
         byte motor = (byte)(strength >> 8);
         if (strength != 0 || fallback)
             controller.Rumble(motor, motor);
+
         fallback = strength != 0;
         tick = fallback || packets.Count != 0 ? now + 30 - (now - tick) % 30 : 0;
     }
@@ -387,6 +394,7 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
         {
             if (buffer.BufferedBytes > quad.Length * 6)
                 ClearAudio();
+
             Expand(samples);
             buffer.AddSamples(quad);
         }
@@ -395,8 +403,10 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
             int value = controller.HapticStrength(samples);
             if (value == 0)
                 return;
+
             if (packets.Count == 6)
                 packets.Dequeue();
+
             packets.Enqueue(value);
             if (tick == 0)
                 tick = Environment.TickCount64 + 30;
@@ -514,7 +524,7 @@ internal sealed class DualSenseDevice(ControllerService controller) : IControlle
 
     internal void Decode(ReadOnlySpan<byte> report)
     {
-        ref State input = ref controller.Input;
+        ref ControllerState input = ref controller.Input;
         if (report.IsEmpty)
             return;
         bool bt = report[0] == 0x31;
