@@ -191,13 +191,14 @@ public sealed class DeviceTests
     [TestMethod]
     public void DualSenseHapticsRouteLeftAndRightToRearChannels()
     {
-        var format = WindowsPad.HapticFormat;
+        var format = DualSenseDevice.HapticFormat;
         Assert.AreEqual(0x33, format.ChannelMask);
         Assert.AreEqual(48000, format.SampleRate);
         Assert.AreEqual(16, format.BitsPerSample);
         Assert.AreEqual(4, format.Channels);
 
-        using var pad = new WindowsPad(true, message => Assert.Fail(message));
+        using var controller = new ControllerService(true, message => Assert.Fail(message));
+        var pad = controller.DualSense;
         var samples = new short[60];
         for (int i = 0; i < samples.Length; i += 2)
         {
@@ -219,10 +220,93 @@ public sealed class DeviceTests
     }
 
     [TestMethod]
+    public void XInputTraditionalRumbleStopsOnTimeout()
+    {
+        using var controller = new ControllerService(true, message => Assert.Fail(message));
+        var device = controller.ActivateXInput();
+
+        controller.Event(4, [7, 9]);
+        Assert.AreEqual(0x09000700u, device.TakeMotors(0));
+        controller.Event(8, [2]);
+        Assert.AreEqual(0x04800380u, device.TakeMotors(0));
+        Assert.AreEqual(uint.MaxValue, device.TakeMotors(controller.MotorEnd - 1));
+        Assert.AreEqual(0u, device.TakeMotors(controller.MotorEnd));
+    }
+
+    [TestMethod]
+    public void XInputConvertsHapticPacketsAndStopsAfterOneEmptyWindow()
+    {
+        using var controller = new ControllerService(true, message => Assert.Fail(message));
+        var device = controller.ActivateXInput();
+        var pcm = new byte[120];
+        MemoryMarshal.Cast<byte, short>(pcm.AsSpan()).Fill(short.MinValue);
+        controller.ReceiveHaptics(pcm, (1 << 16) | (120 << 8) | 1);
+        controller.ReceiveHaptics(pcm, (2 << 16) | (120 << 8) | 1);
+
+        long tick = device.NextHapticTick;
+        Assert.IsTrue(tick > 0);
+        Assert.AreEqual(uint.MaxValue, device.TakeMotors(tick - 1));
+        Assert.AreEqual(0xff00ff00u, device.TakeMotors(tick));
+        Assert.AreEqual(uint.MaxValue, device.TakeMotors(tick + 29));
+        Assert.AreEqual(0u, device.TakeMotors(tick + 30));
+        Assert.AreEqual(uint.MaxValue, device.TakeMotors(tick + 60));
+    }
+
+    [TestMethod]
+    public void XInputTraditionalRumbleOverridesOnlyWhileActive()
+    {
+        using var controller = new ControllerService(true, message => Assert.Fail(message));
+        var device = controller.ActivateXInput();
+        var pcm = new byte[120];
+        MemoryMarshal.Cast<byte, short>(pcm.AsSpan()).Fill(8192);
+        device.Haptics(pcm, 100);
+        controller.Event(4, [7, 9]);
+        Assert.AreEqual(0x09000700u, device.TakeMotors(110));
+        Assert.AreEqual(uint.MaxValue, device.TakeMotors(130));
+        controller.Event(4, [0, 0]);
+        Assert.AreEqual(0x40004000u, device.TakeMotors(140));
+        controller.Event(4, [1, 2]);
+        Assert.AreEqual(0x02000100u, device.TakeMotors(150));
+        Assert.AreEqual(uint.MaxValue, device.TakeMotors(160));
+        controller.Event(4, [0, 0]);
+        Assert.AreEqual(0u, device.TakeMotors(170));
+    }
+
+    [TestMethod]
+    public void XInputHapticsRespectGainDisableAndDisconnect()
+    {
+        using var controller = new ControllerService(true, message => Assert.Fail(message));
+        var device = controller.ActivateXInput();
+        var pcm = new byte[120];
+        MemoryMarshal.Cast<byte, short>(pcm.AsSpan()).Fill(8192);
+        controller.Gains(0, 0.5f);
+        controller.Event(3, pcm);
+        Assert.AreEqual(0x20002000u, device.TakeMotors(device.NextHapticTick));
+        controller.Event(8, [0]);
+        controller.Event(3, pcm);
+        Assert.AreEqual(0u, device.TakeMotors(0));
+        Assert.AreEqual(0L, device.NextHapticTick);
+
+        controller.Event(8, [1]);
+        controller.Event(3, pcm);
+        Assert.IsTrue(device.NextHapticTick > 0);
+        controller.Disconnect();
+        controller.Event(3, pcm);
+        Assert.AreEqual(0L, controller.ActivateXInput().NextHapticTick);
+        Assert.AreEqual(uint.MaxValue, device.TakeMotors(long.MaxValue));
+    }
+
+    [TestMethod]
     public void ControllerReportsMapMotionTouchAndEffects()
     {
-        using var pad = new WindowsPad(true, message => Assert.Fail(message));
-        var xbox = WindowsPad.MapXbox(new WindowsPad.Xbox { Buttons = 0xf7ff, LY = short.MinValue, Left = 219, });
+        using var pad = new ControllerService(true, message => Assert.Fail(message));
+        var device = pad.DualSense;
+        var xbox = XInputDevice.MapXbox(new XInputDevice.Xbox
+        {
+            Buttons = 0xf7ff,
+            LY = short.MinValue,
+            Left = 219,
+        });
         Assert.IsTrue(xbox.Buttons == 0xbfff && xbox.LeftY == short.MaxValue && xbox.L2 == 219);
         var usb = new byte[64];
         usb[0] = 1;
@@ -236,7 +320,7 @@ public sealed class DeviceTests
         usb[35] = 0x77;
         usb[36] = 0x43;
         usb[37] = 128;
-        pad.Decode(usb);
+        device.Decode(usb);
         var state = pad.Merge(false, 1, out bool toggle);
         Assert.IsTrue(toggle && state.Buttons == 0xff6f && state.L2 == 210);
         Assert.IsTrue(state.LeftX == short.MinValue && state.LeftY == short.MaxValue);
@@ -251,51 +335,50 @@ public sealed class DeviceTests
         usb.AsSpan(1).CopyTo(bt.AsSpan(2));
         bt[9] = 0x28;
         bt[10] = bt[11] = 0;
-        BinaryPrimitives.WriteUInt32LittleEndian(bt.AsSpan(74), WindowsPad.Crc(0xa1, bt.AsSpan(0, 74)));
-        pad.Decode(bt);
+        BinaryPrimitives.WriteUInt32LittleEndian(bt.AsSpan(74), DualSenseDevice.Crc(0xa1, bt.AsSpan(0, 74)));
+        device.Decode(bt);
         bt[9] = 0;
-        pad.Decode(bt);
+        device.Decode(bt);
         Assert.AreEqual(1u, pad.Merge(false, 1, out _).Buttons);
-        Assert.AreEqual(0xcbf43926u, WindowsPad.Crc(49, "23456789"u8));
+        Assert.AreEqual(0xcbf43926u, DualSenseDevice.Crc(49, "23456789"u8));
         pad.Event(4, [7, 9]);
         pad.Event(5, Enumerable.Range(1, 22).Select(i => (byte)i).ToArray());
         pad.Event(6, [5, 6, 7]);
         pad.Event(7, [3]);
         pad.Event(8, [2]);
         pad.Event(9, [1]);
-        pad.Output(bt, true, 17, false, false);
+        device.Output(bt, true, 17, false, false);
         Assert.IsTrue(bt[1] == 16 && bt[2] == 16 && bt[5] == 9 && bt[6] == 7 && bt[39] == 0x92);
         Assert.IsTrue(bt[13] == 2 && bt[23] == 22 && bt[24] == 1 && bt[34] == 12 && bt[46] == 10 && bt[49] == 7);
         pad.Event(7, [0]);
         pad.Muted(false);
-        pad.Output(usb, false, 0, false, true);
+        device.Output(usb, false, 0, false, true);
         Assert.IsTrue(usb[0] == 2 && usb[9] == 0 && usb[11] == 5 && usb[22] == 5);
         var pcm = new byte[120];
         var samples = MemoryMarshal.Cast<byte, short>(pcm.AsSpan());
         samples.Fill(short.MinValue);
-        pad.Expand(samples);
-        var frames = MemoryMarshal.Cast<byte, short>(pad.HapticBuffer);
+        device.Expand(samples);
+        var frames = MemoryMarshal.Cast<byte, short>(device.HapticBuffer);
         Assert.IsTrue(frames[^4] == 0 && frames[^3] == 0 && frames[^2] == short.MinValue && frames[^1] == short.MinValue);
         for (int i = 0; i < 3; i++)
-            pad.Haptics(pcm);
-        pad.FlushFallback(Environment.TickCount64 + 100);
-        pad.Output(bt, true, 18, false, false);
+            device.Haptics(pcm);
+        device.FlushFallback(Environment.TickCount64 + 100);
+        device.Output(bt, true, 18, false, false);
         Assert.IsTrue(bt[5] == 255 && bt[6] == 255);
-        pad.FlushFallback(Environment.TickCount64 + 200);
-        pad.Output(bt, true, 19, false, false);
+        device.FlushFallback(Environment.TickCount64 + 200);
+        device.Output(bt, true, 19, false, false);
         Assert.IsTrue(bt[5] == 0 && bt[6] == 0);
-        int slot = -1;
-        pad.Disconnect(ref slot);
+        pad.Disconnect();
         var released = pad.Merge(false, 1, out toggle);
         Assert.IsTrue(!toggle && released.Buttons == 0 && released.First.Id == -1 && released.Second.Id == -1);
         Array.Clear(usb);
         usb[0] = 1;
-        pad.Decode(usb);
+        device.Decode(usb);
         usb[8] = 0x28;
         usb[33] = usb[37] = 128;
         BinaryPrimitives.WriteInt16LittleEndian(usb.AsSpan(16), 1440);
         BinaryPrimitives.WriteUInt32LittleEndian(usb.AsSpan(28), 30000);
-        pad.Decode(usb);
+        device.Decode(usb);
         var resumed = pad.Merge(false, 1, out _);
         Assert.IsTrue(resumed.Buttons == 1 && resumed.Gx > 1.5f && MathF.Abs(resumed.X) > 0.001f);
     }

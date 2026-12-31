@@ -22,7 +22,7 @@ internal sealed class StreamingSession : IAsyncDisposable
 
     internal WindowsAudio? Audio { get; private set; }
 
-    internal WindowsPad? Pad { get; private set; }
+    internal ControllerService? Pad { get; private set; }
 
     private void Receive(int kind, ReadOnlySpan<byte> bytes, int value)
     {
@@ -146,7 +146,7 @@ internal sealed class StreamingSession : IAsyncDisposable
 
         if (!passive)
         {
-            Pad = new WindowsPad(ps5, error);
+            Pad = new ControllerService(ps5, error);
             Pad.Gains(settings.HapticGain, settings.RumbleGain);
         }
 

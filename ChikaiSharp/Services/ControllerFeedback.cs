@@ -4,51 +4,6 @@ namespace ChikaiSharp.Services;
 
 internal sealed class ControllerFeedback(bool ps5)
 {
-    internal struct Touch
-    {
-        internal ushort X;
-        internal ushort Y;
-        internal sbyte Id;
-    }
-
-    internal struct State
-    {
-        internal uint Buttons;
-        internal byte L2;
-        internal byte R2;
-        internal short LeftX;
-        internal short LeftY;
-        internal short RightX;
-        internal short RightY;
-        internal Touch First;
-        internal Touch Second;
-        internal float Gx;
-        internal float Gy;
-        internal float Gz;
-        internal float Ax;
-        internal float Ay;
-        internal float Az;
-        internal float X;
-        internal float Y;
-        internal float Z;
-        internal float W;
-
-        internal static State Idle =>
-            new()
-            {
-                First = new()
-                {
-                    Id = -1
-                },
-                Second = new()
-                {
-                    Id = -1
-                },
-                Ay = 1,
-                W = 1,
-            };
-    }
-
     private static ReadOnlySpan<byte> ButtonCodes =>
         [
             0x88,
@@ -245,5 +200,50 @@ internal sealed class ControllerFeedback(bool ps5)
         if (ps5)
             body[27] = 1;
         return size;
+    }
+
+    internal struct Touch
+    {
+        internal ushort X;
+        internal ushort Y;
+        internal sbyte Id;
+    }
+
+    internal struct State
+    {
+        internal uint Buttons;
+        internal byte L2;
+        internal byte R2;
+        internal short LeftX;
+        internal short LeftY;
+        internal short RightX;
+        internal short RightY;
+        internal Touch First;
+        internal Touch Second;
+        internal float Gx;
+        internal float Gy;
+        internal float Gz;
+        internal float Ax;
+        internal float Ay;
+        internal float Az;
+        internal float X;
+        internal float Y;
+        internal float Z;
+        internal float W;
+
+        internal static State Idle =>
+            new()
+            {
+                First = new()
+                {
+                    Id = -1
+                },
+                Second = new()
+                {
+                    Id = -1
+                },
+                Ay = 1,
+                W = 1,
+            };
     }
 }
