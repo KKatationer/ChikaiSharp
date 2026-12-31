@@ -1,6 +1,5 @@
 using System.Windows;
 using ChikaiSharp.Views;
-using ChikaiSharp.Views.Dialogs;
 
 namespace ChikaiSharp;
 

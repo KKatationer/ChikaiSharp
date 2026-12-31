@@ -7,7 +7,7 @@ using ChikaiSharp.Models;
 
 namespace ChikaiSharp.Views;
 
-internal static class StreamGeometry
+internal static class WindowPlacement
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct Point
@@ -124,7 +124,7 @@ internal static class StreamGeometry
         throw new InvalidOperationException("显示器工作区不足以容纳串流窗口。");
     }
 
-    internal static void Attach(Window window, Profile profile, string key)
+    internal static void TrackPlacement(Window window, Profile profile, string key)
     {
         nint hwnd = 0;
         string? last = null;

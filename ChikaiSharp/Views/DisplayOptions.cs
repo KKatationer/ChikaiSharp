@@ -3,9 +3,8 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using ChikaiSharp.Models;
 using ChikaiSharp.ViewModels;
-using ChikaiSharp.Views.Dialogs;
 
-namespace ChikaiSharp.Views.Settings;
+namespace ChikaiSharp.Views;
 
 internal static class DisplayOptions
 {

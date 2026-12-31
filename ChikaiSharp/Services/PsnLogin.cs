@@ -1,5 +1,5 @@
 using ChikaiSharp.Models;
-using ChikaiSharp.Views.Dialogs;
+using ChikaiSharp.Views;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
@@ -90,13 +90,11 @@ internal static class PsnLogin
         return true;
     }
 
-    internal static async Task<string> ConnectionToken(Window owner, Profile profile, bool resume, CancellationToken cancel = default)
+    internal static async Task<string> ConnectionToken(Window owner, Profile profile, CancellationToken cancel = default)
     {
         try
         {
-            string token = resume
-                ? await ResumeToken(profile, cancel)
-                : await AccessToken(profile, cancel);
+            string token = await AccessToken(profile, cancel);
             if (token.Length != 0)
                 return token;
         }

@@ -1,6 +1,6 @@
 using System.Windows.Controls;
 
-namespace ChikaiSharp.Views.Controls;
+namespace ChikaiSharp.Views;
 
 public partial class PlaybackVolume : UserControl
 {

@@ -1,9 +1,10 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace ChikaiSharp.Views.Dialogs;
+namespace ChikaiSharp.Views;
 
 internal static class Prompt
 {
@@ -22,6 +23,7 @@ internal static class Prompt
             ],
             _ => throw new ArgumentOutOfRangeException(nameof(buttons)),
         };
+
         if (defaultResult == MessageBoxResult.None)
             defaultResult = choices[0];
 
@@ -30,10 +32,9 @@ internal static class Prompt
             Owner = owner,
             Title = title,
             ShowInTaskbar = owner == null,
-            WindowStartupLocation =
-                owner == null
-                    ? WindowStartupLocation.CenterScreen
-                    : WindowStartupLocation.CenterOwner,
+            WindowStartupLocation = owner == null
+                ? WindowStartupLocation.CenterScreen
+                : WindowStartupLocation.CenterOwner,
             Width = Math.Min(460, SystemParameters.WorkArea.Width),
             MaxHeight = SystemParameters.WorkArea.Height,
             SizeToContent = SizeToContent.Height,
@@ -64,6 +65,7 @@ internal static class Prompt
         body.SetResourceReference(Border.BorderBrushProperty, "AccentBrush");
         if (image == MessageBoxImage.Error)
             body.BorderBrush = Brushes.Firebrick;
+
         layout.Children.Add(body);
         dialog.Content = layout;
 
@@ -84,11 +86,13 @@ internal static class Prompt
                 MinWidth = 76,
                 Margin = new Thickness(8, 0, 0, 0),
             };
+
             if (button.IsDefault)
             {
                 button.SetResourceReference(FrameworkElement.StyleProperty, "PrimaryButton");
                 dialog.ContentRendered += (_, _) => button.Focus();
             }
+
             button.Click += (_, _) =>
             {
                 result = choice;
@@ -105,11 +109,11 @@ internal static class Prompt
         {
             if (result != MessageBoxResult.None)
                 return;
+
             if (buttons == MessageBoxButton.YesNo)
                 e.Cancel = true;
             else
-                result =
-                    buttons == MessageBoxButton.OK ? MessageBoxResult.OK : MessageBoxResult.Cancel;
+                result = buttons == MessageBoxButton.OK ? MessageBoxResult.OK : MessageBoxResult.Cancel;
         };
         dialog.CommandBindings.Add(new CommandBinding(ApplicationCommands.Copy, (_, _) =>
         {
@@ -117,7 +121,7 @@ internal static class Prompt
             {
                 Clipboard.SetText(title + Environment.NewLine + Environment.NewLine + message);
             }
-            catch (System.Runtime.InteropServices.COMException)
+            catch (COMException)
             {
                 // Another process may temporarily own the clipboard.
             }

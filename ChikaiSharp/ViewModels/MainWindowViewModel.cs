@@ -127,6 +127,68 @@ internal sealed class MainWindowViewModel : ObservableObject, IDisposable
         Notify(nameof(IsEmpty));
     }
 
+    internal async Task<ConsoleEntry> FindAutomaticHostAsync(ConsoleEntry target, IReadOnlyList<ConsoleEntry> entries,
+        Func<FoundHost?> directed, Action searchingPsn, Func<Task<List<RemoteConsole>>> interactive, CancellationToken cancel)
+    {
+        ConsoleEntry? Local()
+        {
+            var found = Discovered.FirstOrDefault(h => h.Mac == target.Mac && h.Ps5 == target.Ps5
+                && h.Power != HostPower.Unknown) ?? directed();
+            return found == null ? null : target with { Address = found.Address, Power = found.Power };
+        }
+
+        cancel.ThrowIfCancellationRequested();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        ConsoleEntry? host;
+        while ((host = Local()) == null && clock.Elapsed < TimeSpan.FromSeconds(5))
+            await Task.Delay(150, cancel);
+        if (host != null)
+            return host;
+        if (!target.Ps5 && target.Address.Length > 0)
+            return target;
+
+        searchingPsn();
+        var devices = await AutomaticDevicesAsync(target, Local, interactive, cancel);
+        cancel.ThrowIfCancellationRequested();
+        if (!target.Ps5 && HasPsnCredentials() && !devices.Any(d => !d.Ps5))
+            devices = [.. devices, Psn.PrimaryPs4()];
+        return Local() ?? Psn.AutomaticRoute(target, devices, entries)
+            ?? throw new InvalidOperationException("PSN 未找到所选主机。");
+    }
+
+    private async Task<List<RemoteConsole>> AutomaticDevicesAsync(ConsoleEntry target, Func<ConsoleEntry?> local,
+        Func<Task<List<RemoteConsole>>> interactive, CancellationToken cancel)
+    {
+        try
+        {
+            var lookup = QueryRemoteHosts();
+            while (!lookup.IsCompleted)
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (local() != null)
+                    return [];
+                await Task.WhenAny(lookup, Task.Delay(150, cancel));
+            }
+            var devices = await lookup;
+            if (target.Address.Length > 0 || HasPsnCredentials())
+                return devices;
+        }
+        catch (PsnAuthorizationExpiredException) when (target.Address.Length == 0)
+        {
+            UpdatePsnAccount(expired: true);
+        }
+        catch (Exception ex) when (target.Address.Length > 0 && !cancel.IsCancellationRequested
+            && ex is System.Net.Http.HttpRequestException or OperationCanceledException or TimeoutException
+                or PsnAuthorizationExpiredException or System.Text.Json.JsonException or FormatException
+                or InvalidOperationException or System.IO.IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.WriteLine("PSN 查询失败，尝试手动地址 · " + ex.Message);
+            return [];
+        }
+        cancel.ThrowIfCancellationRequested();
+        return await interactive();
+    }
+
     internal bool HasPsnCredentials() =>
         Profile.Setting("psn_auth_token", "").Length != 0
         || Profile.Setting("psn_refresh_token", "").Length != 0;

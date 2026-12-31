@@ -1,7 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 
-namespace ChikaiSharp.Views.Controls;
+namespace ChikaiSharp.Views;
 
 internal sealed class SettingsGrid : Grid
 {

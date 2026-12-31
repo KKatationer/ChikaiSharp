@@ -33,6 +33,8 @@ internal sealed class ConsoleDevice(ConsoleEntry host, byte[] regKey, byte[] key
 
     internal bool Connected { get; private set; }
 
+    internal string Mac { get; private set; } = host.Mac;
+
     internal HostPower Power { get; private set; } = host.Power;
 
     private static void CheckAccount(Profile profile, byte[] account)
@@ -41,12 +43,10 @@ internal sealed class ConsoleDevice(ConsoleEntry host, byte[] regKey, byte[] key
             throw new InvalidOperationException("PSN 账号已更换，请返回主机列表重新选择目标主机。");
     }
 
-    private async Task ConnectLocalAsync(bool resuming, Action<LocalSessionRequest, byte[], byte[]> start, Func<Task> release, CancellationToken cancel)
+    private async Task ConnectLocalAsync(Action<LocalSessionRequest, byte[], byte[]> start, Func<Task> release, CancellationToken cancel)
     {
-        waiting |= resuming;
         var current = Begin(cancel);
-        var target = resuming ? host with { Power = HostPower.Unknown } : host;
-        var initial = await PrepareAsync(target, regKey, status, current.Token, wakeSent);
+        var initial = await PrepareAsync(host, regKey, status, current.Token, wakeSent);
         current.Token.ThrowIfCancellationRequested();
         await RequestSessionAsync(initial, current, start, release, cancel);
     }
@@ -243,7 +243,7 @@ internal sealed class ConsoleDevice(ConsoleEntry host, byte[] regKey, byte[] key
         status("正在等待主机释放上一次远程游玩会话…");
     }
 
-    internal async Task ConnectAsync(bool resuming, Action<LocalSessionRequest, byte[], byte[]> start, Func<Task> release, CancellationToken cancel)
+    internal async Task ConnectAsync(Action<LocalSessionRequest, byte[], byte[]> start, Func<Task> release, CancellationToken cancel)
     {
         if (connecting || Current != null)
             throw new InvalidOperationException("主机已有连接。");
@@ -251,7 +251,7 @@ internal sealed class ConsoleDevice(ConsoleEntry host, byte[] regKey, byte[] key
         connecting = true;
         try
         {
-            await ConnectLocalAsync(resuming, start, release, cancel);
+            await ConnectLocalAsync(start, release, cancel);
         }
         finally
         {
@@ -330,8 +330,8 @@ internal sealed class ConsoleDevice(ConsoleEntry host, byte[] regKey, byte[] key
     {
         if (saveRegistration)
         {
-            string mac = Convert.ToHexString(registration.Mac);
-            if (!profile.Consoles([]).Any(entry => entry.Registered && entry.Mac.Equals(mac, StringComparison.OrdinalIgnoreCase)))
+            Mac = Convert.ToHexString(registration.Mac);
+            if (!profile.Consoles([]).Any(entry => entry.Registered && entry.Mac.Equals(Mac, StringComparison.OrdinalIgnoreCase)))
                 profile.StoreRegistration("", registration);
 
             status($"已注册 {registration.Name}，正在通过 PSN 连接…");

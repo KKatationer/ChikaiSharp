@@ -16,6 +16,38 @@ public sealed class ProfileTests
     public void CleanUp() => directory.Delete(true);
 
     [TestMethod]
+    public async Task AutomaticConnectionPrefersLocalEvenWhenPsnReturnsLater()
+    {
+        using var model = new MainWindowViewModel(new Profile(FileName), () => { }, () => { });
+        var host = new ConsoleEntry("PS5", "", "001122334455", "", true, true);
+        var found = new FoundHost("192.0.2.1", host.Name, host.Mac, true, HostPower.Ready, "");
+        bool queried = false;
+        Task<List<RemoteConsole>> Login()
+        {
+            model.Discovered = [found];
+            return Task.FromResult<List<RemoteConsole>>([new RemoteConsole(host.Name, new byte[32], true)]);
+        }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var result = await model.FindAutomaticHostAsync(host, [host], () => null, () => queried = true, Login, timeout.Token);
+        Assert.IsTrue(queried);
+        Assert.IsNull(result.Remote);
+        Assert.AreEqual(found.Address, result.Address);
+        Assert.AreEqual(HostPower.Ready, result.Power);
+    }
+
+    [TestMethod]
+    public async Task CancelingLocalSearchDoesNotStartPsnLogin()
+    {
+        using var model = new MainWindowViewModel(new Profile(FileName), () => { }, () => { });
+        var host = new ConsoleEntry("PS5", "", "001122334455", "", true, true);
+        using var cancel = new CancellationTokenSource();
+        var pending = model.FindAutomaticHostAsync(host, [host], () => null, () => Assert.Fail("PSN lookup"),
+            () => throw new InvalidOperationException("Unexpected login"), cancel.Token);
+        cancel.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => pending);
+    }
+
+    [TestMethod]
     public void PsnAccountStateTracksLoginExpiryAndSignOut()
     {
         var profile = new Profile(FileName);
@@ -153,7 +185,7 @@ public sealed class ProfileTests
     {
         const string mac = "001122334455";
         var profile = new Profile(FileName);
-        var host = new ConsoleEntry("PS5", "", mac, "", true, false);
+        var host = new ConsoleEntry("PS5", "", "", "", true, false);
         var device = new ConsoleDevice(host, [], [], _ => { }, () => Assert.Fail("Unexpected LAN wake"));
         var registration = new PairedHost(1000000, "PS5", Convert.FromHexString(mac),
             "0123456789abcdef"u8.ToArray(), new byte[16], 0, "", "", "", "", "");
@@ -161,6 +193,7 @@ public sealed class ProfileTests
         Task<LocalSessionRequest> Open(byte[] key, Action waiting, CancellationToken token)
         {
             CollectionAssert.AreEqual(registration.RegKey, key);
+            Assert.AreEqual(mac, device.Mac);
             Assert.IsTrue(profile.Consoles([]).Single(c => c.Mac == mac).Registered);
             return Task.FromException<LocalSessionRequest>(new TimeoutException());
         }

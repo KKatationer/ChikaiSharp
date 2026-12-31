@@ -1,4 +1,4 @@
-namespace ChikaiSharp.Views.Settings;
+namespace ChikaiSharp.Views;
 
 internal sealed record OutputDevice(string Name, string Label)
 {

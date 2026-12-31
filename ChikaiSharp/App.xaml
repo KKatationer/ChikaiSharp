@@ -50,10 +50,52 @@
       </Setter>
     </Style>
 
+    <Style x:Key="FieldStyle" TargetType="Control">
+      <Setter Property="MinHeight" Value="34"/>
+      <Setter Property="Padding" Value="11,5"/>
+      <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="BorderBrush" Value="#7BA99D"/>
+        </Trigger>
+        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+          <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+          <Setter Property="BorderThickness" Value="2"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Background" Value="#F1F3F2"/>
+          <Setter Property="Foreground" Value="#75827E"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="FieldFrame" TargetType="Border">
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}"/>
+      <Setter Property="BorderBrush" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}"/>
+      <Setter Property="BorderThickness" Value="{Binding BorderThickness, RelativeSource={RelativeSource TemplatedParent}}"/>
+    </Style>
+    <Style x:Key="FormInput" TargetType="Control" BasedOn="{StaticResource FieldStyle}">
+      <!-- WPF's text view adds its own horizontal inset for the caret. -->
+      <Setter Property="Padding" Value="9.5,5"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Control">
+            <Grid SnapsToDevicePixels="True">
+              <Border x:Name="Frame" Style="{StaticResource FieldFrame}"/>
+              <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                  HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <ControlTemplate x:Key="ChoiceTemplate" TargetType="ComboBox">
       <Grid x:Name="Field" SnapsToDevicePixels="True">
-        <Border x:Name="Frame" CornerRadius="6" Background="White" BorderThickness="1"
-            BorderBrush="{StaticResource LineBrush}"/>
+        <Border x:Name="Frame" Style="{StaticResource FieldFrame}"/>
         <ToggleButton Focusable="False" ClickMode="Press"
             IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
           <ToggleButton.Template>
@@ -86,29 +128,15 @@
         </Popup>
       </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True">
-          <Setter TargetName="Frame" Property="BorderBrush" Value="#7BA99D"/>
-        </Trigger>
-        <Trigger Property="IsKeyboardFocusWithin" Value="True">
-          <Setter TargetName="Frame" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
-          <Setter TargetName="Frame" Property="BorderThickness" Value="2"/>
-        </Trigger>
         <Trigger Property="IsDropDownOpen" Value="True">
           <Setter TargetName="Frame" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
           <Setter TargetName="Arrow" Property="RenderTransform">
             <Setter.Value><RotateTransform Angle="180"/></Setter.Value>
           </Setter>
         </Trigger>
-        <Trigger Property="IsEnabled" Value="False">
-          <Setter TargetName="Frame" Property="Background" Value="#F1F3F2"/>
-          <Setter Property="Foreground" Value="#75827E"/>
-        </Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate>
-    <Style TargetType="ComboBox">
-      <Setter Property="MinHeight" Value="34"/>
-      <Setter Property="Padding" Value="11,5"/>
-      <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
+    <Style TargetType="ComboBox" BasedOn="{StaticResource FieldStyle}">
       <Setter Property="ItemContainerStyle" Value="{StaticResource ChoiceItem}"/>
       <Style.Triggers>
         <Trigger Property="IsEditable" Value="False">

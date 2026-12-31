@@ -2,10 +2,8 @@ using System.Windows;
 using System.Windows.Controls;
 using ChikaiSharp.Models;
 using ChikaiSharp.Services;
-using ChikaiSharp.Views.Controls;
-using ChikaiSharp.Views.Dialogs;
 
-namespace ChikaiSharp.Views.Settings;
+namespace ChikaiSharp.Views;
 
 internal static class VideoSettingsDialog
 {

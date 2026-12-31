@@ -2,9 +2,8 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using ChikaiSharp.Models;
-using ChikaiSharp.Views.Dialogs;
 
-namespace ChikaiSharp.Views.Settings;
+namespace ChikaiSharp.Views;
 
 internal static class DualSenseSettingsDialog
 {

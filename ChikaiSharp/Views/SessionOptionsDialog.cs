@@ -3,9 +3,8 @@ using System.Windows;
 using System.Windows.Controls;
 using ChikaiSharp.Models;
 using ChikaiSharp.Services;
-using ChikaiSharp.Views.Dialogs;
 
-namespace ChikaiSharp.Views.Settings;
+namespace ChikaiSharp.Views;
 
 internal static class SessionOptionsDialog
 {
@@ -21,8 +20,7 @@ internal static class SessionOptionsDialog
         var autoConnect = form.Choice("启动时自动连接", names, names[0]);
         autoConnect.SelectedIndex = hosts.FindIndex(h => h.Mac == profile.AutoConnectMac) + 1;
         var action = form.Choice("断开连接时", ActionLabels, ActionLabels[Array.IndexOf(SessionOptions.Actions, s.Disconnect)]);
-        string[] suspendActions = ["仅断开连接", "让主机待机"];
-        var suspend = form.Choice("Windows 进入睡眠时", suspendActions, suspendActions[profile.Setting("suspend_action", "nothing") == "sleep" ? 1 : 0]);
+        var preventSleep = FlagBox("串流时阻止电脑自动睡眠", SessionOptions.Flag(profile, "prevent_sleep", true));
         form.Section("网络");
         var loss = form.Text("向主机报告的丢包率上限（%）", Math.Round(s.Loss * 100).ToString(CultureInfo.CurrentCulture));
         CheckBox FlagBox(string label, bool value)
@@ -53,7 +51,7 @@ internal static class SessionOptionsDialog
         profile.Set("psn_udp_bindings", (int)bindings.SelectedItem);
         profile.AutoConnectMac =
             autoConnect.SelectedIndex > 0 ? hosts[autoConnect.SelectedIndex - 1].Mac : "";
-        profile.Set("suspend_action", suspend.SelectedIndex == 1 ? "sleep" : "nothing");
+        profile.Set("prevent_sleep", preventSleep.IsChecked == true ? "true" : "false");
         profile.Set("disconnect_action", SessionOptions.Actions[action.SelectedIndex]);
         profile.Set("packet_loss_reported_max", (int.Parse(loss.Text) / 100.0).ToString("F2", CultureInfo.InvariantCulture));
         profile.Set("idr_on_fec_failure", idr.IsChecked == true ? "true" : "false");

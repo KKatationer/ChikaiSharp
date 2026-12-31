@@ -1,6 +1,6 @@
 <Window x:Class="ChikaiSharp.Views.StreamWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:controls="clr-namespace:ChikaiSharp.Views.Controls"
+        xmlns:views="clr-namespace:ChikaiSharp.Views"
         Title="ChikaiSharp"
  WindowStartupLocation="CenterScreen" MinWidth="500" MinHeight="340" Background="#101C1B" Style="{StaticResource {x:Type Window}}">
     <Window.Resources>
@@ -29,7 +29,7 @@
        LargeChange="0.25" IsSnapToTickEnabled="True" AutomationProperties.Name="缩放倍率" />
                         <TextBlock Text="{Binding ZoomLabel, FallbackValue=无黑边}" MinWidth="66" TextAlignment="Center" VerticalAlignment="Center" />
                     </StackPanel>
-                    <controls:PlaybackVolume x:Name="Volume" VerticalAlignment="Center" Margin="0,0,8,8" />
+                    <views:PlaybackVolume x:Name="Volume" VerticalAlignment="Center" Margin="0,0,8,8" />
                     <Button Content="{Binding MicrophoneLabel, FallbackValue=开启麦克风}" Click="Mic_Click" IsEnabled="{Binding MicrophoneAvailable, FallbackValue=False}" />
                     <Button Content="PS 主页" Click="Home_Click" />
                     <Button Content="全屏 (F11)" Click="Fullscreen_Click" />

@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 
-namespace ChikaiSharp.Views.Controls;
+namespace ChikaiSharp.Views;
 
 internal sealed class VideoSurface : HwndHost
 {
